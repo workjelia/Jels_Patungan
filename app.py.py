@@ -316,7 +316,7 @@ payer = st.selectbox("Siapa yang talangin?", people, index=0) if people else ""
 
 # 2. Scan Struk dengan OCR (Tanpa AI / Tanpa API Key)
 st.subheader("Scan Struk")
-input_mode = st.radio("Pilih metode:", ["Upload Foto", "Kamera"], horizontal=True)
+input_mode = st.radio("Pilih metode (bisa manual, skip bagian ini):", ["Upload Foto", "Kamera"], horizontal=True)
 
 image = None
 if input_mode == "Upload Foto":
@@ -350,8 +350,8 @@ if "raw_ocr_text" in st.session_state and st.session_state["raw_ocr_text"]:
 data = st.session_state["bill_data"]
 
 with st.expander("Edit Judul & Info Transaksi"):
-    data["title"] = st.text_input("Judul Gambar", value=data.get("title", ""), placeholder="Contoh: SPLIT BILL NASI GALUNG AHAN")
-    data["subtitle"] = st.text_input("Subjudul (Tanggal | ID | Resto)", value=data.get("subtitle", ""), placeholder="Contoh: RABU, 1 JAN 2027")
+    data["title"] = st.text_input("Judul", value=data.get("title", ""), placeholder="Contoh: SPLIT BILL NASI GALUNG AHAN")
+    data["subtitle"] = st.text_input("Subjudul", value=data.get("subtitle", ""), placeholder="Contoh: RABU, 1 JAN 2027")
 
 # 3. Pilih Menu Punya Siapa (Bisa Edit Nama & Harga Langsung)
 st.subheader("Pilih Menu Ini Punya Siapa")
