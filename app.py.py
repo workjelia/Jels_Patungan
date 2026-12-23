@@ -134,7 +134,7 @@ def create_summary_png(
     draw = ImageDraw.Draw(img)
 
     # Judul & subjudul
-    draw.text((margin_x, 38), title.upper(), fill="#8B1248", font=f_title)
+    draw.text((margin_x, 38), (title or "RINGKASAN SPLIT BILL").upper(), fill="#8B1248", font=f_title)
     draw.text((margin_x, 90), subtitle, fill="#7D4A61", font=f_sub)
 
     # Header Tabel
@@ -211,10 +211,11 @@ def create_summary_png(
     fy = y + total_row_h + footer_gap
     draw.rectangle([margin_x, fy, margin_x + table_w, fy + footer_h], fill="#FDF3F7", outline="#E8B2C8", width=2)
 
-    draw.text((margin_x + 26, fy + 24), f"RINCIAN TRANSFER KE {payer.upper()}", fill="#8B1248", font=f_box_t)
+    payer_label = payer.upper() if payer else "-"
+    draw.text((margin_x + 26, fy + 24), f"RINCIAN TRANSFER KE {payer_label}", fill="#8B1248", font=f_box_t)
 
     transfer_parts = [f"{r['nama']}: {fmt_rp(r['total'])}" for r in rows if r["nama"].lower() != payer.lower()]
-    transfer_line = "   |   ".join(transfer_parts) if transfer_parts else "Semua sudah dibayar"
+    transfer_line = "   |   ".join(transfer_parts) if transfer_parts else "Belum ada rincian"
     draw.text((margin_x + 26, fy + 62), transfer_line, fill="#8B1248", font=f_box_val)
 
     net_text = f"Biaya Netto = ({fmt_rp(ongkir_raw)} - {fmt_rp(diskon_ongkir)}) + {fmt_rp(biaya_lain)} = {fmt_rp(total_ongkir_net)}"
@@ -239,8 +240,8 @@ if api_key:
 
 if "bill_data" not in st.session_state:
     st.session_state["bill_data"] = {
-        "title": "RINGKASAN SPLIT BILL GOFOOD",
-        "subtitle": f"{datetime.now().strftime('%d %B %Y')} | Toko / Restoran",
+        "title": "",
+        "subtitle": "",
         "items": [],
         "ongkir": 0,
         "biaya_lain": 0,
@@ -250,13 +251,13 @@ if "bill_data" not in st.session_state:
 
 # 1. Input Orang & Penanggung Bayar
 st.subheader("1. Siapa Aja?")
-people_input = st.text_input("Nama (pisahkan dengan koma)", value="")
+people_input = st.text_input(
+    "Nama (pisahkan dengan koma)",
+    value="",
+    placeholder="Contoh: Angelia, Jen, Fiena",
+)
 people = [p.strip() for p in people_input.split(",") if p.strip()]
-if not people:
-    st.warning("Masukkan minimal 1 nama dulu ya.")
-    st.stop()
-
-payer = st.selectbox("Siapa yang talangin?", people, index=0)
+payer = st.selectbox("Siapa yang talangin?", people, index=0) if people else ""
 
 # 2. Scan Struk dengan AI
 st.subheader("2. Scan Struk dengan AI")
@@ -267,26 +268,10 @@ if input_mode == "Upload Foto":
     uploaded_file = st.file_uploader("Upload struk (JPG/PNG)", type=["jpg", "jpeg", "png"])
     if uploaded_file:
         image = Image.open(uploaded_file)
-elif input_mode == "Kamera":
+else:
     camera_file = st.camera_input("Foto struk")
     if camera_file:
         image = Image.open(camera_file)
-else:
-    if st.button("Muat Contoh Struk GoFood"):
-        st.session_state["bill_data"] = {
-            "title": "RINGKASAN SPLIT BILL GOFOOD",
-            "subtitle": "Rabu, 23 Desember 2026 | ID Transaksi: F-3476235542 | Lawson, Equity Tower",
-            "items": [
-                {"name": "Zaku Zaku Chili Lime Chicken Teriyaki Jumbo", "qty": 1, "price": 36000, "owners": ["Angelia"]},
-                {"name": "Matchaberry", "qty": 1, "price": 22000, "owners": ["Jen"]},
-                {"name": "Ice Arabica Gayo", "qty": 1, "price": 22000, "owners": ["Fiena"]},
-            ],
-            "ongkir": 19500,
-            "biaya_lain": 7000,
-            "diskon_makanan": 40000,
-            "diskon_ongkir": 10000,
-        }
-        st.success("Contoh struk dimuat!")
 
 if image:
     st.image(image, use_container_width=True)
@@ -323,7 +308,7 @@ if image:
                     )
                     parsed = json.loads(raw_text)
                     for it in parsed.get("items", []):
-                        it["owners"] = people[:1]
+                        it["owners"] = people[:1] if people else []
                     st.session_state["bill_data"] = parsed
                     st.success("Struk berhasil dibaca! Silakan pilih pemilik tiap menu di bawah.")
                 except Exception as e:
@@ -332,18 +317,23 @@ if image:
 data = st.session_state["bill_data"]
 
 with st.expander("✏️ Edit Judul & Info Transaksi"):
-    data["title"] = st.text_input("Judul Gambar", value=data.get("title", "RINGKASAN SPLIT BILL GOFOOD"))
-    data["subtitle"] = st.text_input("Subjudul (Tanggal | ID | Resto)", value=data.get("subtitle", ""))
+    data["title"] = st.text_input("Judul Gambar", value=data.get("title", ""), placeholder="Contoh: RINGKASAN SPLIT BILL GOFOOD")
+    data["subtitle"] = st.text_input("Subjudul (Tanggal | ID | Resto)", value=data.get("subtitle", ""), placeholder="Contoh: Rabu, 23 Des 2026 | ID | Nama Toko")
 
-# 3. Pilih Menu Punya Siapa di Awal
+# 3. Pilih Menu Punya Siapa
 st.subheader("3. Pilih Menu Ini Punya Siapa")
 
 with st.expander("➕ Tambah Item Manual"):
     c1, c2, c3 = st.columns([3, 1, 2])
     new_name = c1.text_input("Nama item", key="new_name")
     new_qty = c2.number_input("Qty", min_value=1, value=1, key="new_qty")
-    new_price = c3.number_input("Harga Asli (Rp)", min_value=0, step=1000, key="new_price")
-    new_owners = st.multiselect("Menu ini punya siapa?", people, default=[people[0]], key="new_owners")
+    new_price = c3.number_input("Harga Asli (Rp)", min_value=0, value=0, step=1000, key="new_price")
+    new_owners = st.multiselect(
+        "Menu ini punya siapa?",
+        people,
+        default=people[:1] if people else [],
+        key="new_owners",
+    )
     if st.button("Tambah Item"):
         if new_name and new_price > 0 and new_owners:
             data["items"].append({
@@ -355,7 +345,7 @@ with st.expander("➕ Tambah Item Manual"):
             st.rerun()
 
 if not data["items"]:
-    st.info("Belum ada item. Upload struk, pakai contoh, atau tambah item manual di atas.")
+    st.info("Belum ada item. Upload struk atau tambah item manual di atas.")
 
 items_to_delete = []
 user_items = {p: [] for p in people}
@@ -367,9 +357,6 @@ for i, item in enumerate(data["items"]):
     col2.write(fmt_rp(item["price"]))
 
     default_own = [o for o in item.get("owners", []) if o in people]
-    if not default_own:
-        default_own = [people[0]]
-
     selected = col3.multiselect(
         "Punya siapa?",
         people,
@@ -415,11 +402,11 @@ if tipe_diskon == "Nominal Tetap (Rp)":
     diskon_label = "Diskon"
 else:
     cd1, cd2 = st.columns(2)
-    persen_diskon = cd1.number_input("Persentase Diskon (%)", min_value=0, max_value=100, value=50)
-    maks_diskon = cd2.number_input("Maksimal Potongan (Rp, 0 = tanpa batas)", min_value=0, value=40000, step=1000)
+    persen_diskon = cd1.number_input("Persentase Diskon (%)", min_value=0, max_value=100, value=0)
+    maks_diskon = cd2.number_input("Maksimal Potongan (Rp, 0 = tanpa batas)", min_value=0, value=0, step=1000)
     hitung_persen = total_asli * (persen_diskon / 100)
     total_diskon = min(hitung_persen, maks_diskon) if maks_diskon > 0 else hitung_persen
-    diskon_label = f"Diskon ({persen_diskon}%)"
+    diskon_label = f"Diskon ({persen_diskon}%)" if persen_diskon > 0 else "Diskon"
     st.caption(f"Diskon makanan terpakai: **{fmt_rp(total_diskon)}**")
 
 st.markdown("**2) Ongkir, Diskon Ongkir & Pajak/Biaya Lain**")
@@ -441,46 +428,49 @@ st.caption(
 # 5. Generate & Download PNG
 st.subheader("5. Download Ringkasan (PNG)")
 
-rows = []
-for p in people:
-    h_asli = user_harga_asli[p]
-    d_porsi = (h_asli / total_asli) * total_diskon if total_asli > 0 else 0
-    sub = max(h_asli - d_porsi, 0)
-    tot = sub + ongkir_per_orang
-    rows.append({
-        "nama": p,
-        "pesanan": user_items[p],
-        "harga_asli": h_asli,
-        "diskon": d_porsi,
-        "subtotal": sub,
-        "ongkir": ongkir_per_orang,
-        "total": tot,
-    })
+if not people:
+    st.info("Isi nama peserta di bagian 1 dulu untuk melihat preview tabel PNG.")
+else:
+    rows = []
+    for p in people:
+        h_asli = user_harga_asli[p]
+        d_porsi = (h_asli / total_asli) * total_diskon if total_asli > 0 else 0
+        sub = max(h_asli - d_porsi, 0)
+        tot = sub + ongkir_per_orang
+        rows.append({
+            "nama": p,
+            "pesanan": user_items[p],
+            "harga_asli": h_asli,
+            "diskon": d_porsi,
+            "subtotal": sub,
+            "ongkir": ongkir_per_orang,
+            "total": tot,
+        })
 
-total_subtotal = max(total_asli - total_diskon, 0)
-grand_total = total_subtotal + total_ongkir_net
+    total_subtotal = max(total_asli - total_diskon, 0)
+    grand_total = total_subtotal + total_ongkir_net
 
-png_buffer = create_summary_png(
-    title=data.get("title", "RINGKASAN SPLIT BILL"),
-    subtitle=data.get("subtitle", ""),
-    rows=rows,
-    diskon_label=diskon_label,
-    total_asli=total_asli,
-    total_diskon=total_diskon,
-    total_subtotal=total_subtotal,
-    total_ongkir_net=total_ongkir_net,
-    grand_total=grand_total,
-    payer=payer,
-    ongkir_raw=ongkir_raw,
-    biaya_lain=biaya_lain,
-    diskon_ongkir=diskon_ongkir,
-    ongkir_per_orang=ongkir_per_orang,
-)
+    png_buffer = create_summary_png(
+        title=data.get("title", ""),
+        subtitle=data.get("subtitle", ""),
+        rows=rows,
+        diskon_label=diskon_label,
+        total_asli=total_asli,
+        total_diskon=total_diskon,
+        total_subtotal=total_subtotal,
+        total_ongkir_net=total_ongkir_net,
+        grand_total=grand_total,
+        payer=payer,
+        ongkir_raw=ongkir_raw,
+        biaya_lain=biaya_lain,
+        diskon_ongkir=diskon_ongkir,
+        ongkir_per_orang=ongkir_per_orang,
+    )
 
-st.image(png_buffer, caption="Preview Ringkasan Split Bill", use_container_width=True)
-st.download_button(
-    label="⬇️ Download Ringkasan (PNG)",
-    data=png_buffer,
-    file_name="ringkasan-split-bill.png",
-    mime="image/png",
-)
+    st.image(png_buffer, caption="Preview Ringkasan Split Bill", use_container_width=True)
+    st.download_button(
+        label="⬇️ Download Ringkasan (PNG)",
+        data=png_buffer,
+        file_name="ringkasan-split-bill.png",
+        mime="image/png",
+    )
