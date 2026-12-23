@@ -6,7 +6,7 @@ import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 import google.generativeai as genai
 
-st.set_page_config(page_title="Split Bill AI", page_icon="🎀", layout="centered")
+st.set_page_config(page_title="Split Bill", page_icon="🎀", layout="centered")
 
 # Custom CSS serba pink
 st.markdown(
@@ -229,7 +229,7 @@ def create_summary_png(
 
 
 # --- START APP ---
-st.title("🎀 Kalkulator Split Bill AI")
+st.title("🎀 Kalkulator Split Bill 🎀")
 
 api_key = st.secrets.get("GEMINI_API_KEY", "") if hasattr(st, "secrets") else ""
 if not api_key:
@@ -249,18 +249,18 @@ if "bill_data" not in st.session_state:
     }
 
 # 1. Input Orang & Penanggung Bayar
-st.subheader("1. Siapa Saja yang Ikut?")
-people_input = st.text_input("Nama peserta (pisahkan dengan koma)", value="Angelia, Jen, Fiena")
+st.subheader("1. Siapa Aja?")
+people_input = st.text_input("Nama (pisahkan dengan koma)", value="")
 people = [p.strip() for p in people_input.split(",") if p.strip()]
 if not people:
     st.warning("Masukkan minimal 1 nama dulu ya.")
     st.stop()
 
-payer = st.selectbox("Siapa yang talangin / bayar duluan?", people, index=0)
+payer = st.selectbox("Siapa yang talangin?", people, index=0)
 
 # 2. Scan Struk dengan AI
 st.subheader("2. Scan Struk dengan AI")
-input_mode = st.radio("Pilih metode:", ["Upload Foto", "Kamera", "Pakai Contoh"], horizontal=True)
+input_mode = st.radio("Pilih metode:", ["Upload Foto", "Kamera"], horizontal=True)
 
 image = None
 if input_mode == "Upload Foto":
