@@ -259,8 +259,8 @@ people_input = st.text_input(
 people = [p.strip() for p in people_input.split(",") if p.strip()]
 payer = st.selectbox("Siapa yang talangin?", people, index=0) if people else ""
 
-# 2. Scan Struk dengan AI
-st.subheader("2. Scan Struk dengan AI")
+# 2. Scan Struk
+st.subheader("2. Scan Struk)
 input_mode = st.radio("Pilih metode:", ["Upload Foto", "Kamera"], horizontal=True)
 
 image = None
