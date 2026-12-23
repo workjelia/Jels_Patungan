@@ -281,7 +281,7 @@ if image:
         else:
             with st.spinner("Sedang membaca struk..."):
                 try:
-                    model = genai.GenerativeModel("gemini-1.5-flash")
+                    model = genai.GenerativeModel("gemini-2.5-flash")
                     prompt = """
                     Baca struk belanja/makan/GoFood/GrabFood/ShopeeFood ini dan keluarkan HANYA JSON valid tanpa markdown:
                     {
