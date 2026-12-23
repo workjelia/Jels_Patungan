@@ -1,10 +1,10 @@
 import io
-import json
+import re
 import textwrap
 from datetime import datetime
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
-import google.generativeai as genai
+import pytesseract
 
 st.set_page_config(page_title="Split Bill", page_icon="🎀", layout="centered")
 
@@ -72,6 +72,71 @@ def get_font(size, bold=False):
         except Exception:
             continue
     return ImageFont.load_default()
+
+
+def baca_struk_ocr(image, default_owners):
+    """Membaca teks struk secara lokal menggunakan Tesseract OCR (tanpa AI/API key)."""
+    # Ubah ke grayscale agar teks lebih mudah dibaca OCR
+    gray = image.convert("L")
+    raw_text = pytesseract.image_to_string(gray)
+
+    items = []
+    ongkir = 0
+    biaya_lain = 0
+    diskon_makanan = 0
+    diskon_ongkir = 0
+
+    for line in raw_text.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+
+        # Cari pola angka harga di akhir baris (contoh: 25.000 atau Rp25.000 atau 25000)
+        match = re.search(r"(.+?)\s+(?:-?\s*)?(?:Rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{4,})$", line)
+        if not match:
+            continue
+
+        name = match.group(1).strip(" :-•*")
+        price_str = match.group(2).replace(".", "").replace(",", "")
+        try:
+            price = int(price_str)
+        except ValueError:
+            continue
+
+        if price < 100 or len(name) < 2:
+            continue
+
+        low = name.lower()
+
+        # Deteksi ongkir / biaya / diskon sederhana
+        if any(k in low for k in ["diskon ongkir", "promo ongkir", "voucher ongkir"]):
+            diskon_ongkir += price
+        elif any(k in low for k in ["ongkir", "biaya antar", "pengiriman", "delivery"]):
+            ongkir += price
+        elif any(k in low for k in ["diskon", "promo", "voucher", "potongan"]):
+            diskon_makanan += price
+        elif any(k in low for k in ["pajak", "pb1", "ppn", "tax", "service", "biaya layanan", "biaya aplikasi", "biaya kemasan", "biaya lain"]):
+            biaya_lain += price
+        elif any(k in low for k in ["total", "subtotal", "tunai", "kembali", "kembalian", "bayar", "qris", "gopay", "ovo", "dana", "saldo"]):
+            # Lewati baris ringkasan total agar tidak masuk sebagai menu
+            continue
+        else:
+            items.append({
+                "name": name,
+                "qty": 1,
+                "price": float(price),
+                "owners": default_owners[:1] if default_owners else [],
+            })
+
+    return {
+        "title": "RINGKASAN SPLIT BILL",
+        "subtitle": datetime.now().strftime("%d %B %Y"),
+        "items": items,
+        "ongkir": ongkir,
+        "biaya_lain": biaya_lain,
+        "diskon_makanan": diskon_makanan,
+        "diskon_ongkir": diskon_ongkir,
+    }, raw_text
 
 
 def create_summary_png(
@@ -232,12 +297,6 @@ def create_summary_png(
 # --- START APP ---
 st.title("🎀 Kalkulator Split Bill 🎀")
 
-api_key = st.secrets.get("GEMINI_API_KEY", "") if hasattr(st, "secrets") else ""
-if not api_key:
-    api_key = st.sidebar.text_input("Gemini API Key", type="password")
-if api_key:
-    genai.configure(api_key=api_key)
-
 if "bill_data" not in st.session_state:
     st.session_state["bill_data"] = {
         "title": "",
@@ -259,8 +318,8 @@ people_input = st.text_input(
 people = [p.strip() for p in people_input.split(",") if p.strip()]
 payer = st.selectbox("Siapa yang talangin?", people, index=0) if people else ""
 
-# 2. Scan Struk
-st.subheader("2. Scan Struk)
+# 2. Scan Struk dengan OCR (Tanpa AI / Tanpa API Key)
+st.subheader("2. Scan Struk")
 input_mode = st.radio("Pilih metode:", ["Upload Foto", "Kamera"], horizontal=True)
 
 image = None
@@ -276,43 +335,21 @@ else:
 if image:
     st.image(image, use_container_width=True)
     if st.button("Baca Struk"):
-        if not api_key:
-            st.error("Masukkan Gemini API Key dulu ya.")
-        else:
-            with st.spinner("Sedang membaca struk..."):
-                try:
-                    model = genai.GenerativeModel("gemini-3.5-flash")
-                    prompt = """
-                    Baca struk belanja/makan/GoFood/GrabFood/ShopeeFood ini dan keluarkan HANYA JSON valid tanpa markdown:
-                    {
-                      "title": "RINGKASAN SPLIT BILL",
-                      "subtitle": "Tanggal | ID Transaksi | Nama Toko",
-                      "items": [{"name": "Nama Item", "qty": 1, "price": 25000}],
-                      "ongkir": 0,
-                      "biaya_lain": 0,
-                      "diskon_makanan": 0,
-                      "diskon_ongkir": 0
-                    }
-                    Catatan:
-                    - 'price' adalah total harga item sebelum diskon (qty * harga satuan) dalam integer.
-                    - 'biaya_lain' mencakup pajak/service/biaya aplikasi/biaya kemasan.
-                    - Jika tidak ada isi 0.
-                    """
-                    response = model.generate_content([prompt, image])
-                    raw_text = (
-                        response.text.strip()
-                        .removeprefix("```json")
-                        .removeprefix("```")
-                        .removesuffix("```")
-                        .strip()
-                    )
-                    parsed = json.loads(raw_text)
-                    for it in parsed.get("items", []):
-                        it["owners"] = people[:1] if people else []
-                    st.session_state["bill_data"] = parsed
-                    st.success("Struk berhasil dibaca! Silakan pilih pemilik tiap menu di bawah.")
-                except Exception as e:
-                    st.error(f"Gagal membaca struk: {e}")
+        with st.spinner("Sedang membaca teks struk..."):
+            try:
+                parsed, raw_text = baca_struk_ocr(image, people)
+                st.session_state["bill_data"] = parsed
+                st.session_state["raw_ocr_text"] = raw_text
+                if parsed["items"]:
+                    st.success(f"Berhasil membaca {len(parsed['items'])} item! Cek dan sesuaikan di bawah ya.")
+                else:
+                    st.warning("Belum ada item harga yang terdeteksi otomatis. Cek teks mentah di bawah atau tambah item manual.")
+            except Exception as e:
+                st.error(f"Gagal membaca struk: {e}")
+
+if "raw_ocr_text" in st.session_state and st.session_state["raw_ocr_text"]:
+    with st.expander("📄 Lihat Teks Mentah Hasil Scan"):
+        st.text(st.session_state["raw_ocr_text"])
 
 data = st.session_state["bill_data"]
 
