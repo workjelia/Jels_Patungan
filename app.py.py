@@ -51,7 +51,7 @@ st.markdown(
         position: fixed;
         bottom: 14px;
         left: 20px;
-        color: #E07AA8;
+        color: #A3165B;
         font-size: 14px;
         font-weight: 500;
         opacity: 0.9;
