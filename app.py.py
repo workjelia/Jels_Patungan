@@ -1,89 +1,330 @@
-# 4. Pengaturan Diskon Makanan & Ongkir
-st.subheader("4. Diskon, Ongkir & Biaya Lain")
+import io
+import json
+import textwrap
+from datetime import datetime
+import streamlit as st
+from PIL import Image, ImageDraw, ImageFont
+import google.generativeai as genai
 
-st.markdown("**1) Diskon Makanan (hanya memotong harga makanan)**")
-tipe_diskon = st.radio(
-    "Jenis diskon makanan:",
-    ["Persen dengan Maksimal (%)", "Nominal Tetap (Rp)"],
-    horizontal=True,
+st.set_page_config(page_title="Split Bill AI", page_icon="🎀", layout="centered")
+
+# Custom CSS serba pink
+st.markdown(
+    """
+    <style>
+    .stApp {
+        background: linear-gradient(180deg, #FFF5F8 0%, #FFE6F0 100%);
+    }
+    h1, h2, h3 {
+        color: #A3165B !important;
+    }
+    .stButton > button {
+        background-color: #C2185B;
+        color: white;
+        border: none;
+        border-radius: 10px;
+        font-weight: 600;
+    }
+    .stButton > button:hover {
+        background-color: #8E1148;
+        color: white;
+    }
+    .stDownloadButton > button {
+        background-color: #A3165B;
+        color: white;
+        border: none;
+        border-radius: 10px;
+        font-weight: 600;
+        width: 100%;
+        padding: 0.7rem 1rem;
+    }
+    .stDownloadButton > button:hover {
+        background-color: #7B0D3F;
+        color: white;
+    }
+    div[data-testid="stExpander"] {
+        background-color: #FFF0F5;
+        border: 1px solid #F3C4D7;
+        border-radius: 10px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
-if tipe_diskon == "Nominal Tetap (Rp)":
-    total_diskon = st.number_input(
-        "Total Diskon Makanan (Rp)",
-        min_value=0,
-        value=int(data.get("diskon_makanan", 0)),
-        step=1000,
+
+
+def fmt_rp(val, neg=False):
+    n = int(round(abs(val)))
+    s = f"Rp{n:,}".replace(",", ".")
+    return f"-{s}" if neg and n > 0 else s
+
+
+def get_font(size, bold=False):
+    paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+        if bold
+        else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
+    ]
+    for p in paths:
+        try:
+            return ImageFont.truetype(p, size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def create_summary_png(
+    title,
+    subtitle,
+    rows,
+    diskon_label,
+    total_asli,
+    total_diskon,
+    total_subtotal,
+    total_ongkir_net,
+    grand_total,
+    payer,
+    ongkir_raw,
+    biaya_lain,
+    diskon_ongkir,
+    ongkir_per_orang,
+):
+    width = 1400
+    margin_x = 34
+    table_w = width - (margin_x * 2)
+
+    col_widths = [150, 352, 160, 160, 160, 170, 180]
+    col_x = [margin_x]
+    for w in col_widths:
+        col_x.append(col_x[-1] + w)
+
+    f_title = get_font(34, bold=True)
+    f_sub = get_font(19, bold=False)
+    f_head = get_font(19, bold=True)
+    f_cell = get_font(19, bold=False)
+    f_cell_b = get_font(19, bold=True)
+    f_box_t = get_font(20, bold=True)
+    f_box_val = get_font(22, bold=True)
+    f_note = get_font(17, bold=False)
+
+    row_heights = []
+    wrapped_items = []
+    for r in rows:
+        lines = []
+        for item_name in r["pesanan"]:
+            lines.extend(textwrap.wrap(item_name, width=28) or [item_name])
+        if not lines:
+            lines = ["-"]
+        wrapped_items.append(lines)
+        h = max(84, 34 + len(lines) * 26)
+        row_heights.append(h)
+
+    header_block_h = 155
+    table_head_h = 74
+    total_row_h = 68
+    footer_gap = 28
+    footer_h = 110
+    bottom_pad = 34
+
+    total_table_h = table_head_h + sum(row_heights) + total_row_h
+    height = header_block_h + total_table_h + footer_gap + footer_h + bottom_pad
+
+    img = Image.new("RGB", (width, height), "#FDF3F7")
+    draw = ImageDraw.Draw(img)
+
+    # Judul & subjudul
+    draw.text((margin_x, 38), title.upper(), fill="#8B1248", font=f_title)
+    draw.text((margin_x, 90), subtitle, fill="#7D4A61", font=f_sub)
+
+    # Header Tabel
+    y = header_block_h
+    draw.rectangle([margin_x, y, margin_x + table_w, y + table_head_h], fill="#A3165B")
+    headers = [
+        "Nama",
+        "Pesanan",
+        "Harga Asli",
+        diskon_label,
+        "Subtotal",
+        "Ongkir & Lain",
+        "Total Bayar",
+    ]
+    for i, h_text in enumerate(headers):
+        cx = col_x[i] + col_widths[i] // 2
+        cy = y + table_head_h // 2
+        draw.text((cx, cy), h_text, fill="#FFFFFF", font=f_head, anchor="mm")
+        if i > 0:
+            draw.line([col_x[i], y, col_x[i], y + table_head_h], fill="#C94A82", width=1)
+
+    y += table_head_h
+
+    # Baris Data per Orang
+    for idx, r in enumerate(rows):
+        rh = row_heights[idx]
+        bg = "#FFFFFF" if idx % 2 == 0 else "#FFF7FA"
+        draw.rectangle([margin_x, y, margin_x + table_w, y + rh], fill=bg)
+
+        draw.line([margin_x, y + rh, margin_x + table_w, y + rh], fill="#F1C7D9", width=1)
+        for i in range(1, len(col_widths)):
+            draw.line([col_x[i], y, col_x[i], y + rh], fill="#F1C7D9", width=1)
+
+        mid_y = y + rh // 2
+
+        draw.text((col_x[0] + col_widths[0] // 2, mid_y), r["nama"], fill="#5D223E", font=f_cell, anchor="mm")
+
+        lines = wrapped_items[idx]
+        text_block_h = len(lines) * 26
+        start_ty = y + (rh - text_block_h) // 2
+        for l_i, line in enumerate(lines):
+            draw.text((col_x[1] + 20, start_ty + l_i * 26), line, fill="#3D2230", font=f_cell)
+
+        pad_r = 22
+        draw.text((col_x[2] + col_widths[2] - pad_r, mid_y), fmt_rp(r["harga_asli"]), fill="#3D2230", font=f_cell, anchor="rm")
+        draw.text((col_x[3] + col_widths[3] - pad_r, mid_y), fmt_rp(r["diskon"], neg=True), fill="#3D2230", font=f_cell, anchor="rm")
+        draw.text((col_x[4] + col_widths[4] - pad_r, mid_y), fmt_rp(r["subtotal"]), fill="#3D2230", font=f_cell, anchor="rm")
+        draw.text((col_x[5] + col_widths[5] - pad_r, mid_y), fmt_rp(r["ongkir"]), fill="#3D2230", font=f_cell, anchor="rm")
+        draw.text((col_x[6] + col_widths[6] - pad_r, mid_y), fmt_rp(r["total"]), fill="#8B1248", font=f_cell_b, anchor="rm")
+
+        y += rh
+
+    # Baris Total
+    draw.rectangle([margin_x, y, margin_x + table_w, y + total_row_h], fill="#FCE2EC")
+    mid_ty = y + total_row_h // 2
+    draw.text((col_x[0] + col_widths[0] // 2, mid_ty), "Total", fill="#5D223E", font=f_cell_b, anchor="mm")
+
+    pad_r = 22
+    draw.text((col_x[2] + col_widths[2] - pad_r, mid_ty), fmt_rp(total_asli), fill="#5D223E", font=f_cell_b, anchor="rm")
+    draw.text((col_x[3] + col_widths[3] - pad_r, mid_ty), fmt_rp(total_diskon, neg=True), fill="#5D223E", font=f_cell_b, anchor="rm")
+    draw.text((col_x[4] + col_widths[4] - pad_r, mid_ty), fmt_rp(total_subtotal), fill="#5D223E", font=f_cell_b, anchor="rm")
+    draw.text((col_x[5] + col_widths[5] - pad_r, mid_ty), fmt_rp(total_ongkir_net), fill="#5D223E", font=f_cell_b, anchor="rm")
+    draw.text((col_x[6] + col_widths[6] - pad_r, mid_ty), fmt_rp(grand_total), fill="#8B1248", font=f_cell_b, anchor="rm")
+
+    draw.rectangle(
+        [margin_x, header_block_h, margin_x + table_w, y + total_row_h],
+        outline="#D97AA4",
+        width=2,
     )
-    diskon_label = "Diskon"
+    for i in range(1, len(col_widths)):
+        draw.line([col_x[i], y, col_x[i], y + total_row_h], fill="#F1C7D9", width=1)
+
+    # Kotak Rincian Transfer
+    fy = y + total_row_h + footer_gap
+    draw.rectangle([margin_x, fy, margin_x + table_w, fy + footer_h], fill="#FDF3F7", outline="#E8B2C8", width=2)
+
+    draw.text((margin_x + 26, fy + 24), f"RINCIAN TRANSFER KE {payer.upper()}", fill="#8B1248", font=f_box_t)
+
+    transfer_parts = [f"{r['nama']}: {fmt_rp(r['total'])}" for r in rows if r["nama"].lower() != payer.lower()]
+    transfer_line = "   |   ".join(transfer_parts) if transfer_parts else "Semua sudah dibayar"
+    draw.text((margin_x + 26, fy + 62), transfer_line, fill="#8B1248", font=f_box_val)
+
+    net_text = f"Biaya Netto = ({fmt_rp(ongkir_raw)} - {fmt_rp(diskon_ongkir)}) + {fmt_rp(biaya_lain)} = {fmt_rp(total_ongkir_net)}"
+    per_org_text = f"(dibagi rata {fmt_rp(ongkir_per_orang)} / orang)"
+    draw.text((margin_x + table_w - 26, fy + 56), net_text, fill="#5D223E", font=f_note, anchor="rm")
+    draw.text((margin_x + table_w - 26, fy + 80), per_org_text, fill="#5D223E", font=f_note, anchor="rm")
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return buf
+
+
+# --- START APP ---
+st.title("🎀 Kalkulator Split Bill AI")
+
+api_key = st.secrets.get("GEMINI_API_KEY", "") if hasattr(st, "secrets") else ""
+if not api_key:
+    api_key = st.sidebar.text_input("Gemini API Key", type="password")
+if api_key:
+    genai.configure(api_key=api_key)
+
+if "bill_data" not in st.session_state:
+    st.session_state["bill_data"] = {
+        "title": "RINGKASAN SPLIT BILL GOFOOD",
+        "subtitle": f"{datetime.now().strftime('%d %B %Y')} | Toko / Restoran",
+        "items": [],
+        "ongkir": 0,
+        "biaya_lain": 0,
+        "diskon_makanan": 0,
+        "diskon_ongkir": 0,
+    }
+
+# 1. Input Orang & Penanggung Bayar
+st.subheader("1. Siapa Saja yang Ikut?")
+people_input = st.text_input("Nama peserta (pisahkan dengan koma)", value="Angelia, Jen, Fiena")
+people = [p.strip() for p in people_input.split(",") if p.strip()]
+if not people:
+    st.warning("Masukkan minimal 1 nama dulu ya.")
+    st.stop()
+
+payer = st.selectbox("Siapa yang talangin / bayar duluan?", people, index=0)
+
+# 2. Scan Struk dengan AI
+st.subheader("2. Scan Struk dengan AI")
+input_mode = st.radio("Pilih metode:", ["Upload Foto", "Kamera", "Pakai Contoh"], horizontal=True)
+
+image = None
+if input_mode == "Upload Foto":
+    uploaded_file = st.file_uploader("Upload struk (JPG/PNG)", type=["jpg", "jpeg", "png"])
+    if uploaded_file:
+        image = Image.open(uploaded_file)
+elif input_mode == "Kamera":
+    camera_file = st.camera_input("Foto struk")
+    if camera_file:
+        image = Image.open(camera_file)
 else:
-    cd1, cd2 = st.columns(2)
-    persen_diskon = cd1.number_input("Persentase Diskon (%)", min_value=0, max_value=100, value=50)
-    maks_diskon = cd2.number_input("Maksimal Potongan (Rp, 0 = tanpa batas)", min_value=0, value=40000, step=1000)
-    hitung_persen = total_asli * (persen_diskon / 100)
-    total_diskon = min(hitung_persen, maks_diskon) if maks_diskon > 0 else hitung_persen
-    diskon_label = f"Diskon ({persen_diskon}%)"
-    st.caption(f"Diskon makanan terpakai: **{fmt_rp(total_diskon)}**")
+    if st.button("Muat Contoh Struk GoFood"):
+        st.session_state["bill_data"] = {
+            "title": "RINGKASAN SPLIT BILL GOFOOD",
+            "subtitle": "Rabu, 23 Desember 2026 | ID Transaksi: F-3476235542 | Lawson, Equity Tower",
+            "items": [
+                {"name": "Zaku Zaku Chili Lime Chicken Teriyaki Jumbo", "qty": 1, "price": 36000, "owners": ["Angelia"]},
+                {"name": "Matchaberry", "qty": 1, "price": 22000, "owners": ["Jen"]},
+                {"name": "Ice Arabica Gayo", "qty": 1, "price": 22000, "owners": ["Fiena"]},
+            ],
+            "ongkir": 19500,
+            "biaya_lain": 7000,
+            "diskon_makanan": 40000,
+            "diskon_ongkir": 10000,
+        }
+        st.success("Contoh struk dimuat!")
 
-st.markdown("**2) Ongkir, Diskon Ongkir & Pajak/Biaya Lain**")
-co1, co2, co3 = st.columns(3)
-ongkir_raw = co1.number_input("Ongkir Asli (Rp)", min_value=0, value=int(data.get("ongkir", 0)), step=1000)
-diskon_ongkir = co2.number_input("Diskon Ongkir (Rp)", min_value=0, value=int(data.get("diskon_ongkir", 0)), step=1000)
-biaya_lain = co3.number_input("Pajak / Biaya Lain (Rp)", min_value=0, value=int(data.get("biaya_lain", 0)), step=1000)
-
-# Diskon ongkir HANYA memotong ongkir_raw (tidak menyentuh pajak/biaya lain)
-ongkir_bersih = max(ongkir_raw - diskon_ongkir, 0)
-total_ongkir_net = ongkir_bersih + biaya_lain
-ongkir_per_orang = total_ongkir_net / len(people) if len(people) > 0 else 0
-
-st.caption(
-    f"Ongkir Bersih = {fmt_rp(ongkir_raw)} - {fmt_rp(diskon_ongkir)} = **{fmt_rp(ongkir_bersih)}** | "
-    f"Total Ongkir & Pajak = {fmt_rp(ongkir_bersih)} + {fmt_rp(biaya_lain)} = **{fmt_rp(total_ongkir_net)}** "
-    f"(dibagi rata **{fmt_rp(ongkir_per_orang)} / orang**)"
-)
-
-# 5. Generate & Download PNG
-st.subheader("5. Download Ringkasan (PNG)")
-
-rows = []
-for p in people:
-    h_asli = user_harga_asli[p]
-    d_porsi = (h_asli / total_asli) * total_diskon if total_asli > 0 else 0
-    sub = max(h_asli - d_porsi, 0)
-    tot = sub + ongkir_per_orang
-    rows.append({
-        "nama": p,
-        "pesanan": user_items[p],
-        "harga_asli": h_asli,
-        "diskon": d_porsi,
-        "subtotal": sub,
-        "ongkir": ongkir_per_orang,
-        "total": tot,
-    })
-
-total_subtotal = max(total_asli - total_diskon, 0)
-grand_total = total_subtotal + total_ongkir_net
-
-png_buffer = create_summary_png(
-    title=data.get("title", "RINGKASAN SPLIT BILL"),
-    subtitle=data.get("subtitle", ""),
-    rows=rows,
-    diskon_label=diskon_label,
-    total_asli=total_asli,
-    total_diskon=total_diskon,
-    total_subtotal=total_subtotal,
-    total_ongkir_net=total_ongkir_net,
-    grand_total=grand_total,
-    payer=payer,
-    ongkir_raw=ongkir_raw,
-    biaya_lain=biaya_lain,
-    diskon_ongkir=diskon_ongkir,
-    ongkir_per_orang=ongkir_per_orang,
-)
-
-st.image(png_buffer, caption="Preview Ringkasan Split Bill", use_container_width=True)
-st.download_button(
-    label="⬇️ Download Ringkasan (PNG)",
-    data=png_buffer,
-    file_name="ringkasan-split-bill.png",
-    mime="image/png",
-)
+if image:
+    st.image(image, use_container_width=True)
+    if st.button("🔍 Baca Struk dengan AI"):
+        if not api_key:
+            st.error("Masukkan Gemini API Key di sidebar dulu ya.")
+        else:
+            with st.spinner("Sedang membaca struk..."):
+                try:
+                    model = genai.GenerativeModel("gemini-1.5-flash")
+                    prompt = """
+                    Baca struk belanja/makan/GoFood/GrabFood/ShopeeFood ini dan keluarkan HANYA JSON valid tanpa markdown:
+                    {
+                      "title": "RINGKASAN SPLIT BILL",
+                      "subtitle": "Tanggal | ID Transaksi | Nama Toko",
+                      "items": [{"name": "Nama Item", "qty": 1, "price": 25000}],
+                      "ongkir": 0,
+                      "biaya_lain": 0,
+                      "diskon_makanan": 0,
+                      "diskon_ongkir": 0
+                    }
+                    Catatan:
+                    - 'price' adalah total harga item sebelum diskon (qty * harga satuan) dalam integer.
+                    - 'biaya_lain' mencakup pajak/service/biaya aplikasi/biaya kemasan.
+                    - Jika tidak ada isi 0.
+                    """
+                    response = model.generate_content([prompt, image])
+                    raw_text = (
+                        response.text.strip()
+                        .removeprefix("```json")
+                        .removeprefix("```")
+                        .removesuffix("```")
+                        .strip()
+                    )
+                    parsed = json.loads(raw_text)
+                    for it in parsed.get("items", []):
+                        it["owners"] = people[:1]
+                    st.session_state["bill_data"] = parsed
+                    st.success("Struk berhasil dibaca! Silakan pilih pemilik tiap menu di bawah.")
+                except Exception as e:
+                    st.error(f"Gagal membaca struk: {e
