@@ -441,9 +441,9 @@ for b_idx, (tab, data) in enumerate(zip(tabs, bills)):
         ) if people else ""
 
         # Scan Struk dengan OCR (Tanpa AI / Tanpa API Key)
-        st.subheader("Scan Struk")
+        st.subheader("Scan Struk (Bisa Manual, Skip Bagian Ini)")
         input_mode = st.radio(
-            "Pilih metode (bisa manual, skip bagian ini):",
+            "Pilih metode (pastikan foto jelas dan tidak miring):",
             ["Upload Foto", "Kamera"],
             horizontal=True,
             key=f"b_{b_idx}_mode",
