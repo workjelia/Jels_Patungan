@@ -254,7 +254,7 @@ st.subheader("1. Siapa Aja?")
 people_input = st.text_input(
     "Nama (pisahkan dengan koma)",
     value="",
-    placeholder="Contoh: Angelia, Jen, Fiena",
+    placeholder="Contoh: X, Y, Z",
 )
 people = [p.strip() for p in people_input.split(",") if p.strip()]
 payer = st.selectbox("Siapa yang talangin?", people, index=0) if people else ""
@@ -275,9 +275,9 @@ else:
 
 if image:
     st.image(image, use_container_width=True)
-    if st.button("🔍 Baca Struk dengan AI"):
+    if st.button("Baca Struk"):
         if not api_key:
-            st.error("Masukkan Gemini API Key di sidebar dulu ya.")
+            st.error("Masukkan Gemini API Key dulu ya.")
         else:
             with st.spinner("Sedang membaca struk..."):
                 try:
@@ -316,14 +316,14 @@ if image:
 
 data = st.session_state["bill_data"]
 
-with st.expander("✏️ Edit Judul & Info Transaksi"):
+with st.expander("Edit Judul & Info Transaksi"):
     data["title"] = st.text_input("Judul Gambar", value=data.get("title", ""), placeholder="Contoh: RINGKASAN SPLIT BILL GOFOOD")
     data["subtitle"] = st.text_input("Subjudul (Tanggal | ID | Resto)", value=data.get("subtitle", ""), placeholder="Contoh: Rabu, 23 Des 2026 | ID | Nama Toko")
 
 # 3. Pilih Menu Punya Siapa
 st.subheader("3. Pilih Menu Ini Punya Siapa")
 
-with st.expander("➕ Tambah Item Manual"):
+with st.expander("Tambah Item Manual"):
     c1, c2, c3 = st.columns([3, 1, 2])
     new_name = c1.text_input("Nama item", key="new_name")
     new_qty = c2.number_input("Qty", min_value=1, value=1, key="new_qty")
@@ -426,7 +426,7 @@ st.caption(
 )
 
 # 5. Generate & Download PNG
-st.subheader("5. Download Ringkasan (PNG)")
+st.subheader("5. Hasil")
 
 if not people:
     st.info("Isi nama peserta di bagian 1 dulu untuk melihat preview tabel PNG.")
