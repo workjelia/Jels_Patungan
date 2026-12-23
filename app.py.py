@@ -305,17 +305,17 @@ if "bill_data" not in st.session_state:
     }
 
 # 1. Input Orang & Penanggung Bayar
-st.subheader("1. Siapa Aja?")
+st.subheader("Siapa Aja?")
 people_input = st.text_input(
     "Nama (pisahkan dengan koma)",
     value="",
-    placeholder="Contoh: X, Y, Z",
+    placeholder="Contoh: JEL, ANGEL, GEL",
 )
 people = [p.strip() for p in people_input.split(",") if p.strip()]
 payer = st.selectbox("Siapa yang talangin?", people, index=0) if people else ""
 
 # 2. Scan Struk dengan OCR (Tanpa AI / Tanpa API Key)
-st.subheader("2. Scan Struk")
+st.subheader("Scan Struk")
 input_mode = st.radio("Pilih metode:", ["Upload Foto", "Kamera"], horizontal=True)
 
 image = None
@@ -350,11 +350,11 @@ if "raw_ocr_text" in st.session_state and st.session_state["raw_ocr_text"]:
 data = st.session_state["bill_data"]
 
 with st.expander("Edit Judul & Info Transaksi"):
-    data["title"] = st.text_input("Judul Gambar", value=data.get("title", ""), placeholder="Contoh: RINGKASAN SPLIT BILL GOFOOD")
-    data["subtitle"] = st.text_input("Subjudul (Tanggal | ID | Resto)", value=data.get("subtitle", ""), placeholder="Contoh: Rabu, 23 Des 2026 | ID | Nama Toko")
+    data["title"] = st.text_input("Judul Gambar", value=data.get("title", ""), placeholder="Contoh: SPLIT BILL NASI GALUNG AHAN")
+    data["subtitle"] = st.text_input("Subjudul (Tanggal | ID | Resto)", value=data.get("subtitle", ""), placeholder="Contoh: RABU, 1 JAN 2027")
 
 # 3. Pilih Menu Punya Siapa (Bisa Edit Nama & Harga Langsung)
-st.subheader("3. Pilih Menu Ini Punya Siapa")
+st.subheader("Pilih Menu Ini Punya Siapa")
 
 with st.expander("Tambah Item Manual"):
     c1, c2, c3 = st.columns([3, 1, 2])
@@ -433,7 +433,7 @@ if items_to_delete:
 total_asli = sum(user_harga_asli.values())
 
 # 4. Pengaturan Diskon Makanan & Ongkir
-st.subheader("4. Diskon, Ongkir & Biaya Lain")
+st.subheader("Diskon, Ongkir & Biaya Lain")
 
 st.markdown("**1) Diskon Makanan (hanya memotong harga makanan)**")
 tipe_diskon = st.radio(
@@ -475,7 +475,7 @@ st.caption(
 )
 
 # 5. Generate & Download PNG
-st.subheader("5. Hasil")
+st.subheader("Hasil")
 
 if not people:
     st.info("Isi nama peserta di bagian 1 dulu untuk melihat preview tabel PNG.")
