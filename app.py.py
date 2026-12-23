@@ -685,7 +685,7 @@ st.divider()
 st.subheader("Hasil")
 
 if not people:
-    st.info("Isi nama peserta dulu untuk melihat preview tabel PNG.")
+    st.info("Isi dulu semuanya.")
 else:
     png_buffer = create_combined_png(bills, bills_calc, people)
     st.image(png_buffer, caption="Preview Ringkasan Split Bill", use_container_width=True)
