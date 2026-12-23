@@ -76,7 +76,6 @@ def get_font(size, bold=False):
 
 def baca_struk_ocr(image, default_owners):
     """Membaca teks struk secara lokal menggunakan Tesseract OCR (tanpa AI/API key)."""
-    # Ubah ke grayscale agar teks lebih mudah dibaca OCR
     gray = image.convert("L")
     raw_text = pytesseract.image_to_string(gray)
 
@@ -91,7 +90,6 @@ def baca_struk_ocr(image, default_owners):
         if not line:
             continue
 
-        # Cari pola angka harga di akhir baris (contoh: 25.000 atau Rp25.000 atau 25000)
         match = re.search(r"(.+?)\s+(?:-?\s*)?(?:Rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{4,})$", line)
         if not match:
             continue
@@ -108,7 +106,6 @@ def baca_struk_ocr(image, default_owners):
 
         low = name.lower()
 
-        # Deteksi ongkir / biaya / diskon sederhana
         if any(k in low for k in ["diskon ongkir", "promo ongkir", "voucher ongkir"]):
             diskon_ongkir += price
         elif any(k in low for k in ["ongkir", "biaya antar", "pengiriman", "delivery"]):
@@ -118,7 +115,6 @@ def baca_struk_ocr(image, default_owners):
         elif any(k in low for k in ["pajak", "pb1", "ppn", "tax", "service", "biaya layanan", "biaya aplikasi", "biaya kemasan", "biaya lain"]):
             biaya_lain += price
         elif any(k in low for k in ["total", "subtotal", "tunai", "kembali", "kembalian", "bayar", "qris", "gopay", "ovo", "dana", "saldo"]):
-            # Lewati baris ringkasan total agar tidak masuk sebagai menu
             continue
         else:
             items.append({
@@ -357,7 +353,7 @@ with st.expander("Edit Judul & Info Transaksi"):
     data["title"] = st.text_input("Judul Gambar", value=data.get("title", ""), placeholder="Contoh: RINGKASAN SPLIT BILL GOFOOD")
     data["subtitle"] = st.text_input("Subjudul (Tanggal | ID | Resto)", value=data.get("subtitle", ""), placeholder="Contoh: Rabu, 23 Des 2026 | ID | Nama Toko")
 
-# 3. Pilih Menu Punya Siapa
+# 3. Pilih Menu Punya Siapa (Bisa Edit Nama & Harga Langsung)
 st.subheader("3. Pilih Menu Ini Punya Siapa")
 
 with st.expander("Tambah Item Manual"):
@@ -389,9 +385,25 @@ user_items = {p: [] for p in people}
 user_harga_asli = {p: 0.0 for p in people}
 
 for i, item in enumerate(data["items"]):
-    col1, col2, col3, col4 = st.columns([3, 2, 3, 0.8])
-    col1.write(f"**{item['name']}** (x{item.get('qty', 1)})")
-    col2.write(fmt_rp(item["price"]))
+    col1, col2, col3, col4 = st.columns([3.5, 2, 2.7, 0.8])
+
+    edited_name = col1.text_input(
+        "Nama menu",
+        value=item["name"],
+        key=f"name_{i}",
+        label_visibility="collapsed",
+    )
+    item["name"] = edited_name
+
+    edited_price = col2.number_input(
+        "Harga",
+        min_value=0,
+        value=int(item["price"]),
+        step=1000,
+        key=f"price_{i}",
+        label_visibility="collapsed",
+    )
+    item["price"] = float(edited_price)
 
     default_own = [o for o in item.get("owners", []) if o in people]
     selected = col3.multiselect(
