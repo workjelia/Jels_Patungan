@@ -156,87 +156,67 @@ def create_combined_png(bills, bills_calc, people):
     margin_x = 34
     table_w = width - (margin_x * 2)
 
-    col_widths = [150, 352, 160, 160, 160, 170, 180]
+    # 6 kolom tanpa Subtotal (total lebar = 1332)
+    col_widths = [160, 442, 180, 175, 185, 190]
     col_x = [margin_x]
     for w in col_widths:
         col_x.append(col_x[-1] + w)
 
-    f_title = get_font(34, bold=True)
-    f_sub = get_font(19, bold=False)
+    f_title = get_font(30, bold=True)
+    f_sub = get_font(18, bold=False)
     f_head = get_font(19, bold=True)
     f_cell = get_font(19, bold=False)
     f_cell_b = get_font(19, bold=True)
     f_box_t = get_font(20, bold=True)
-    f_box_val = get_font(21, bold=True)
-    f_note = get_font(17, bold=False)
+    f_box_val = get_font(22, bold=True)
 
-    agg = {
-        p: {
-            "pesanan": [],
-            "harga_asli": 0.0,
-            "diskon": 0.0,
-            "subtotal": 0.0,
-            "ongkir": 0.0,
-            "total": 0.0,
-            "talangin": 0.0,
-        }
-        for p in people
-    }
+    table_head_h = 66
+    total_row_h = 62
+    gap_between_bills = 42
 
-    total_asli = 0.0
-    total_diskon = 0.0
-    total_subtotal = 0.0
-    total_ongkir_net = 0.0
-    grand_total = 0.0
-    total_ongkir_raw = 0.0
-    total_biaya_lain = 0.0
-    total_diskon_ongkir = 0.0
+    # Siapkan data tata letak untuk tiap bill
+    bill_layouts = []
+    total_height = 36
 
-    title_parts = []
-    sub_parts = []
     for idx, (b, c) in enumerate(zip(bills, bills_calc)):
-        b_name = b["title"] or f"Bill {idx + 1}"
-        title_parts.append(b_name)
-        if b["subtitle"]:
-            sub_parts.append(b["subtitle"])
-
-        if b["payer"] in agg:
-            agg[b["payer"]]["talangin"] += c["grand_total"]
-
-        total_asli += c["total_asli"]
-        total_diskon += c["total_diskon"]
-        total_subtotal += c["total_subtotal"]
-        total_ongkir_net += c["total_ongkir_net"]
-        grand_total += c["grand_total"]
-        total_ongkir_raw += b["ongkir"]
-        total_biaya_lain += b["biaya_lain"]
-        total_diskon_ongkir += b["diskon_ongkir"]
-
+        row_heights = []
+        wrapped_items = []
         for r in c["rows"]:
-            p = r["nama"]
-            agg[p]["harga_asli"] += r["harga_asli"]
-            agg[p]["diskon"] += r["diskon"]
-            agg[p]["subtotal"] += r["subtotal"]
-            agg[p]["ongkir"] += r["ongkir"]
-            agg[p]["total"] += r["total"]
-            for it_name in r["pesanan"]:
-                prefix = f"[{b_name}] " if len(bills) > 1 else ""
-                agg[p]["pesanan"].append(f"{prefix}{it_name}")
+            lines = []
+            for item_name in r["pesanan"]:
+                lines.extend(textwrap.wrap(item_name, width=36) or [item_name])
+            if not lines:
+                lines = ["-"]
+            wrapped_items.append(lines)
+            row_heights.append(max(72, 28 + len(lines) * 26))
 
-    rows = []
-    for p in people:
-        rows.append({
-            "nama": p,
-            "pesanan": agg[p]["pesanan"],
-            "harga_asli": agg[p]["harga_asli"],
-            "diskon": agg[p]["diskon"],
-            "subtotal": agg[p]["subtotal"],
-            "ongkir": agg[p]["ongkir"],
-            "total": agg[p]["total"],
+        bill_header_h = 84
+        block_h = bill_header_h + table_head_h + sum(row_heights) + total_row_h
+        bill_layouts.append({
+            "title": b["title"] or f"Bill {idx + 1}",
+            "subtitle": b["subtitle"] or "",
+            "payer": b["payer"] or "-",
+            "row_heights": row_heights,
+            "wrapped_items": wrapped_items,
+            "bill_header_h": bill_header_h,
+            "block_h": block_h,
         })
+        total_height += block_h + gap_between_bills
+
+    # Hitung agregasi total harga per orang (untuk tabel merge)
+    total_per_orang = {p: 0.0 for p in people}
+    talangin_per_orang = {p: 0.0 for p in people}
+    grand_total_all = 0.0
+
+    for b, c in zip(bills, bills_calc):
+        grand_total_all += c["grand_total"]
+        if b["payer"] in talangin_per_orang:
+            talangin_per_orang[b["payer"]] += c["grand_total"]
+        for r in c["rows"]:
+            total_per_orang[r["nama"]] += r["total"]
 
     # Hitung transfer bersih antar teman
-    net = {p: agg[p]["talangin"] - agg[p]["total"] for p in people}
+    net = {p: talangin_per_orang[p] - total_per_orang[p] for p in people}
     debtors = [[p, -v] for p, v in net.items() if v < -1]
     creditors = [[p, v] for p, v in net.items() if v > 1]
     transfers = []
@@ -253,120 +233,145 @@ def create_combined_png(bills, bills_calc, people):
         if creditors[i_c][1] <= 1:
             i_c += 1
 
-    row_heights = []
-    wrapped_items = []
-    for r in rows:
-        lines = []
-        for item_name in r["pesanan"]:
-            lines.extend(textwrap.wrap(item_name, width=28) or [item_name])
-        if not lines:
-            lines = ["-"]
-        wrapped_items.append(lines)
-        h = max(84, 34 + len(lines) * 26)
-        row_heights.append(h)
+    # Tinggi bagian merge (hanya jika ada >1 bill) + kotak rincian transfer
+    merge_row_h = 58
+    show_merge = len(bills) > 1
+    merge_block_h = 0
+    if show_merge:
+        merge_block_h = 62 + table_head_h + (len(people) * merge_row_h) + total_row_h + 30
+        total_height += merge_block_h
 
-    header_block_h = 155
-    table_head_h = 74
-    total_row_h = 68
-    footer_gap = 28
-    footer_h = max(110, 74 + len(transfers) * 32)
-    bottom_pad = 34
+    footer_h = max(106, 70 + len(transfers) * 34)
+    total_height += footer_h + 38
 
-    total_table_h = table_head_h + sum(row_heights) + total_row_h
-    height = header_block_h + total_table_h + footer_gap + footer_h + bottom_pad
-
-    img = Image.new("RGB", (width, height), "#FDF3F7")
+    # Mulai menggambar
+    img = Image.new("RGB", (width, total_height), "#FDF3F7")
     draw = ImageDraw.Draw(img)
 
-    final_title = " + ".join(title_parts) if len(bills) > 1 else (bills[0]["title"] or "RINGKASAN SPLIT BILL")
-    final_sub = "  |  ".join(sub_parts) if sub_parts else datetime.now().strftime("%d %B %Y")
-    draw.text((margin_x, 38), final_title.upper(), fill="#8B1248", font=f_title)
-    draw.text((margin_x, 90), final_sub, fill="#7D4A61", font=f_sub)
+    y = 36
 
-    y = header_block_h
-    draw.rectangle([margin_x, y, margin_x + table_w, y + table_head_h], fill="#A3165B")
-    headers = [
-        "Nama",
-        "Pesanan",
-        "Harga Asli",
-        "Diskon",
-        "Subtotal",
-        "Ongkir & Lain",
-        "Total Bayar",
-    ]
-    for i, h_text in enumerate(headers):
-        cx = col_x[i] + col_widths[i] // 2
-        cy = y + table_head_h // 2
-        draw.text((cx, cy), h_text, fill="#FFFFFF", font=f_head, anchor="mm")
-        if i > 0:
-            draw.line([col_x[i], y, col_x[i], y + table_head_h], fill="#C94A82", width=1)
+    # Gambar 1 Bill = 1 Tabel
+    for idx, (layout, c) in enumerate(zip(bill_layouts, bills_calc)):
+        # Judul bill
+        draw.text((margin_x, y), layout["title"].upper(), fill="#8B1248", font=f_title)
+        sub_parts = []
+        if layout["subtitle"]:
+            sub_parts.append(layout["subtitle"])
+        sub_parts.append(f"Ditalangin: {layout['payer']}")
+        draw.text((margin_x, y + 42), "  |  ".join(sub_parts), fill="#7D4A61", font=f_sub)
 
-    y += table_head_h
+        table_top = y + layout["bill_header_h"]
+        curr_y = table_top
 
-    for idx, r in enumerate(rows):
-        rh = row_heights[idx]
-        bg = "#FFFFFF" if idx % 2 == 0 else "#FFF7FA"
-        draw.rectangle([margin_x, y, margin_x + table_w, y + rh], fill=bg)
+        # Header tabel
+        draw.rectangle([margin_x, curr_y, margin_x + table_w, curr_y + table_head_h], fill="#A3165B")
+        headers = ["Nama", "Pesanan", "Harga Asli", "Diskon", "Ongkir & Lain", "Total Bayar"]
+        for i, h_text in enumerate(headers):
+            cx = col_x[i] + col_widths[i] // 2
+            cy = curr_y + table_head_h // 2
+            draw.text((cx, cy), h_text, fill="#FFFFFF", font=f_head, anchor="mm")
+            if i > 0:
+                draw.line([col_x[i], curr_y, col_x[i], curr_y + table_head_h], fill="#C94A82", width=1)
 
-        draw.line([margin_x, y + rh, margin_x + table_w, y + rh], fill="#F1C7D9", width=1)
-        for i in range(1, len(col_widths)):
-            draw.line([col_x[i], y, col_x[i], y + rh], fill="#F1C7D9", width=1)
+        curr_y += table_head_h
 
-        mid_y = y + rh // 2
-        draw.text((col_x[0] + col_widths[0] // 2, mid_y), r["nama"], fill="#5D223E", font=f_cell, anchor="mm")
+        # Baris per orang
+        for r_idx, r in enumerate(c["rows"]):
+            rh = layout["row_heights"][r_idx]
+            bg = "#FFFFFF" if r_idx % 2 == 0 else "#FFF7FA"
+            draw.rectangle([margin_x, curr_y, margin_x + table_w, curr_y + rh], fill=bg)
+            draw.line([margin_x, curr_y + rh, margin_x + table_w, curr_y + rh], fill="#F1C7D9", width=1)
+            for i in range(1, len(col_widths)):
+                draw.line([col_x[i], curr_y, col_x[i], curr_y + rh], fill="#F1C7D9", width=1)
 
-        lines = wrapped_items[idx]
-        text_block_h = len(lines) * 26
-        start_ty = y + (rh - text_block_h) // 2
-        for l_i, line in enumerate(lines):
-            draw.text((col_x[1] + 20, start_ty + l_i * 26), line, fill="#3D2230", font=f_cell)
+            mid_y = curr_y + rh // 2
+            draw.text((col_x[0] + col_widths[0] // 2, mid_y), r["nama"], fill="#5D223E", font=f_cell, anchor="mm")
 
+            lines = layout["wrapped_items"][r_idx]
+            text_block_h = len(lines) * 26
+            start_ty = curr_y + (rh - text_block_h) // 2
+            for l_i, line in enumerate(lines):
+                draw.text((col_x[1] + 20, start_ty + l_i * 26), line, fill="#3D2230", font=f_cell)
+
+            pad_r = 22
+            draw.text((col_x[2] + col_widths[2] - pad_r, mid_y), fmt_rp(r["harga_asli"]), fill="#3D2230", font=f_cell, anchor="rm")
+            draw.text((col_x[3] + col_widths[3] - pad_r, mid_y), fmt_rp(r["diskon"], neg=True), fill="#3D2230", font=f_cell, anchor="rm")
+            draw.text((col_x[4] + col_widths[4] - pad_r, mid_y), fmt_rp(r["ongkir"]), fill="#3D2230", font=f_cell, anchor="rm")
+            draw.text((col_x[5] + col_widths[5] - pad_r, mid_y), fmt_rp(r["total"]), fill="#8B1248", font=f_cell_b, anchor="rm")
+
+            curr_y += rh
+
+        # Baris Total bill
+        draw.rectangle([margin_x, curr_y, margin_x + table_w, curr_y + total_row_h], fill="#FCE2EC")
+        mid_ty = curr_y + total_row_h // 2
+        draw.text((col_x[0] + col_widths[0] // 2, mid_ty), "Total", fill="#5D223E", font=f_cell_b, anchor="mm")
         pad_r = 22
-        draw.text((col_x[2] + col_widths[2] - pad_r, mid_y), fmt_rp(r["harga_asli"]), fill="#3D2230", font=f_cell, anchor="rm")
-        draw.text((col_x[3] + col_widths[3] - pad_r, mid_y), fmt_rp(r["diskon"], neg=True), fill="#3D2230", font=f_cell, anchor="rm")
-        draw.text((col_x[4] + col_widths[4] - pad_r, mid_y), fmt_rp(r["subtotal"]), fill="#3D2230", font=f_cell, anchor="rm")
-        draw.text((col_x[5] + col_widths[5] - pad_r, mid_y), fmt_rp(r["ongkir"]), fill="#3D2230", font=f_cell, anchor="rm")
-        draw.text((col_x[6] + col_widths[6] - pad_r, mid_y), fmt_rp(r["total"]), fill="#8B1248", font=f_cell_b, anchor="rm")
+        draw.text((col_x[2] + col_widths[2] - pad_r, mid_ty), fmt_rp(c["total_asli"]), fill="#5D223E", font=f_cell_b, anchor="rm")
+        draw.text((col_x[3] + col_widths[3] - pad_r, mid_ty), fmt_rp(c["total_diskon"], neg=True), fill="#5D223E", font=f_cell_b, anchor="rm")
+        draw.text((col_x[4] + col_widths[4] - pad_r, mid_ty), fmt_rp(c["total_ongkir_net"]), fill="#5D223E", font=f_cell_b, anchor="rm")
+        draw.text((col_x[5] + col_widths[5] - pad_r, mid_ty), fmt_rp(c["grand_total"]), fill="#8B1248", font=f_cell_b, anchor="rm")
 
-        y += rh
+        draw.rectangle([margin_x, table_top, margin_x + table_w, curr_y + total_row_h], outline="#D97AA4", width=2)
+        for i in range(1, len(col_widths)):
+            draw.line([col_x[i], curr_y, col_x[i], curr_y + total_row_h], fill="#F1C7D9", width=1)
 
-    draw.rectangle([margin_x, y, margin_x + table_w, y + total_row_h], fill="#FCE2EC")
-    mid_ty = y + total_row_h // 2
-    draw.text((col_x[0] + col_widths[0] // 2, mid_ty), "Total", fill="#5D223E", font=f_cell_b, anchor="mm")
+        y = curr_y + total_row_h + gap_between_bills
 
-    pad_r = 22
-    draw.text((col_x[2] + col_widths[2] - pad_r, mid_ty), fmt_rp(total_asli), fill="#5D223E", font=f_cell_b, anchor="rm")
-    draw.text((col_x[3] + col_widths[3] - pad_r, mid_ty), fmt_rp(total_diskon, neg=True), fill="#5D223E", font=f_cell_b, anchor="rm")
-    draw.text((col_x[4] + col_widths[4] - pad_r, mid_ty), fmt_rp(total_subtotal), fill="#5D223E", font=f_cell_b, anchor="rm")
-    draw.text((col_x[5] + col_widths[5] - pad_r, mid_ty), fmt_rp(total_ongkir_net), fill="#5D223E", font=f_cell_b, anchor="rm")
-    draw.text((col_x[6] + col_widths[6] - pad_r, mid_ty), fmt_rp(grand_total), fill="#8B1248", font=f_cell_b, anchor="rm")
+    # Tabel Merge (Hanya Total Harga per orang jika ada lebih dari 1 bill)
+    if show_merge:
+        draw.text((margin_x, y), "RINGKASAN TOTAL GABUNGAN", fill="#8B1248", font=f_title)
+        m_top = y + 52
+        curr_y = m_top
 
-    draw.rectangle(
-        [margin_x, header_block_h, margin_x + table_w, y + total_row_h],
-        outline="#D97AA4",
-        width=2,
-    )
-    for i in range(1, len(col_widths)):
-        draw.line([col_x[i], y, col_x[i], y + total_row_h], fill="#F1C7D9", width=1)
+        m_widths = [500, 416, 416]
+        m_x = [margin_x, margin_x + m_widths[0], margin_x + m_widths[0] + m_widths[1]]
 
-    fy = y + total_row_h + footer_gap
-    draw.rectangle([margin_x, fy, margin_x + table_w, fy + footer_h], fill="#FDF3F7", outline="#E8B2C8", width=2)
+        draw.rectangle([margin_x, curr_y, margin_x + table_w, curr_y + table_head_h], fill="#A3165B")
+        m_headers = ["Nama", "Total Harga", "Total Talangin"]
+        for i, h_text in enumerate(m_headers):
+            cx = m_x[i] + m_widths[i] // 2
+            cy = curr_y + table_head_h // 2
+            draw.text((cx, cy), h_text, fill="#FFFFFF", font=f_head, anchor="mm")
+            if i > 0:
+                draw.line([m_x[i], curr_y, m_x[i], curr_y + table_head_h], fill="#C94A82", width=1)
 
-    draw.text((margin_x + 26, fy + 24), "RINCIAN TRANSFER", fill="#8B1248", font=f_box_t)
+        curr_y += table_head_h
+        for p_idx, p in enumerate(people):
+            bg = "#FFFFFF" if p_idx % 2 == 0 else "#FFF7FA"
+            draw.rectangle([margin_x, curr_y, margin_x + table_w, curr_y + merge_row_h], fill=bg)
+            draw.line([margin_x, curr_y + merge_row_h, margin_x + table_w, curr_y + merge_row_h], fill="#F1C7D9", width=1)
+            for i in range(1, 3):
+                draw.line([m_x[i], curr_y, m_x[i], curr_y + merge_row_h], fill="#F1C7D9", width=1)
 
-    ty = fy + 60
+            mid_y = curr_y + merge_row_h // 2
+            draw.text((m_x[0] + 28, mid_y), p, fill="#5D223E", font=f_cell_b, anchor="lm")
+            draw.text((m_x[1] + m_widths[1] - 28, mid_y), fmt_rp(total_per_orang[p]), fill="#8B1248", font=f_cell_b, anchor="rm")
+            draw.text((m_x[2] + m_widths[2] - 28, mid_y), fmt_rp(talangin_per_orang[p]), fill="#3D2230", font=f_cell, anchor="rm")
+            curr_y += merge_row_h
+
+        draw.rectangle([margin_x, curr_y, margin_x + table_w, curr_y + total_row_h], fill="#FCE2EC")
+        mid_ty = curr_y + total_row_h // 2
+        draw.text((m_x[0] + 28, mid_ty), "Total Keseluruhan", fill="#5D223E", font=f_cell_b, anchor="lm")
+        draw.text((m_x[1] + m_widths[1] - 28, mid_ty), fmt_rp(grand_total_all), fill="#8B1248", font=f_cell_b, anchor="rm")
+        draw.text((m_x[2] + m_widths[2] - 28, mid_ty), fmt_rp(grand_total_all), fill="#5D223E", font=f_cell_b, anchor="rm")
+
+        draw.rectangle([margin_x, m_top, margin_x + table_w, curr_y + total_row_h], outline="#D97AA4", width=2)
+        for i in range(1, 3):
+            draw.line([m_x[i], curr_y, m_x[i], curr_y + total_row_h], fill="#F1C7D9", width=1)
+
+        y = curr_y + total_row_h + 30
+
+    # Kotak Rincian Transfer (tanpa biaya netto)
+    draw.rectangle([margin_x, y, margin_x + table_w, y + footer_h], fill="#FDF3F7", outline="#E8B2C8", width=2)
+    draw.text((margin_x + 26, y + 22), "RINCIAN TRANSFER", fill="#8B1248", font=f_box_t)
+
+    ty = y + 58
     if not transfers:
         draw.text((margin_x + 26, ty), "Belum ada rincian", fill="#8B1248", font=f_box_val)
     else:
         for d_name, c_name, amt in transfers:
             draw.text((margin_x + 26, ty), f"{d_name} → {c_name}: {fmt_rp(amt)}", fill="#8B1248", font=f_box_val)
-            ty += 32
-
-    ongkir_per_orang = total_ongkir_net / len(people) if len(people) > 0 else 0
-    net_text = f"Biaya Netto = ({fmt_rp(total_ongkir_raw)} - {fmt_rp(total_diskon_ongkir)}) + {fmt_rp(total_biaya_lain)} = {fmt_rp(total_ongkir_net)}"
-    per_org_text = f"(dibagi rata {fmt_rp(ongkir_per_orang)} / orang)"
-    draw.text((margin_x + table_w - 26, fy + 56), net_text, fill="#5D223E", font=f_note, anchor="rm")
-    draw.text((margin_x + table_w - 26, fy + 80), per_org_text, fill="#5D223E", font=f_note, anchor="rm")
+            ty += 34
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -639,7 +644,6 @@ for b_idx, (tab, data) in enumerate(zip(tabs, bills)):
                 "pesanan": user_items[p],
                 "harga_asli": h_asli,
                 "diskon": d_porsi,
-                "subtotal": sub,
                 "ongkir": ongkir_per_orang,
                 "total": tot,
             })
@@ -651,7 +655,6 @@ for b_idx, (tab, data) in enumerate(zip(tabs, bills)):
             "rows": rows,
             "total_asli": total_asli,
             "total_diskon": total_diskon,
-            "total_subtotal": total_subtotal,
             "total_ongkir_net": total_ongkir_net,
             "grand_total": grand_total,
         })
