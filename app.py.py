@@ -6,7 +6,7 @@ import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 import pytesseract
 
-st.set_page_config(page_title="Split Bill Multi-Bill", page_icon="🎀", layout="centered")
+st.set_page_config(page_title="Split Bill", page_icon="🎀", layout="centered")
 
 # Custom CSS serba pink
 st.markdown(
@@ -74,24 +74,25 @@ def get_font(size, bold=False):
     return ImageFont.load_default()
 
 
-def make_empty_bill(index=1, default_payer=""):
+def make_empty_bill():
     return {
-        "title": f"BILL {index}",
+        "title": "",
         "subtitle": "",
-        "payer": default_payer,
+        "payer": "",
         "items": [],
-        "tipe_diskon": "Persen dengan Maksimal (%)",
+        "ongkir": 0,
+        "biaya_lain": 0,
         "diskon_makanan": 0,
+        "diskon_ongkir": 0,
+        "tipe_diskon": "Persen dengan Maksimal (%)",
         "persen_diskon": 0,
         "maks_diskon": 0,
-        "ongkir": 0,
-        "diskon_ongkir": 0,
-        "biaya_lain": 0,
         "raw_ocr_text": "",
     }
 
 
 def baca_struk_ocr(image, default_owners):
+    """Membaca teks struk secara lokal menggunakan Tesseract OCR (tanpa AI/API key)."""
     gray = image.convert("L")
     raw_text = pytesseract.image_to_string(gray)
 
@@ -150,206 +151,222 @@ def baca_struk_ocr(image, default_owners):
     }
 
 
-def calculate_bill(bill, people):
-    user_items = {p: [] for p in people}
-    user_harga_asli = {p: 0.0 for p in people}
-
-    for item in bill["items"]:
-        selected = [o for o in item.get("owners", []) if o in people]
-        if selected:
-            share = item["price"] / len(selected)
-            label_item = item["name"] if len(selected) == 1 else f"{item['name']} (1/{len(selected)})"
-            for p in selected:
-                user_harga_asli[p] += share
-                user_items[p].append(label_item)
-
-    total_asli = sum(user_harga_asli.values())
-
-    if bill["tipe_diskon"] == "Nominal Tetap (Rp)":
-        total_diskon = bill["diskon_makanan"]
-        diskon_label = "Diskon"
-    else:
-        hitung_persen = total_asli * (bill["persen_diskon"] / 100)
-        total_diskon = min(hitung_persen, bill["maks_diskon"]) if bill["maks_diskon"] > 0 else hitung_persen
-        diskon_label = f"Diskon ({bill['persen_diskon']}%)" if bill["persen_diskon"] > 0 else "Diskon"
-
-    ongkir_bersih = max(bill["ongkir"] - bill["diskon_ongkir"], 0)
-    total_ongkir_net = ongkir_bersih + bill["biaya_lain"]
-    ongkir_per_orang = total_ongkir_net / len(people) if len(people) > 0 else 0
-
-    rows = []
-    for p in people:
-        h_asli = user_harga_asli[p]
-        d_porsi = (h_asli / total_asli) * total_diskon if total_asli > 0 else 0
-        sub = max(h_asli - d_porsi, 0)
-        tot = sub + ongkir_per_orang
-        rows.append({
-            "nama": p,
-            "pesanan": user_items[p],
-            "harga_asli": h_asli,
-            "diskon": d_porsi,
-            "subtotal": sub,
-            "ongkir": ongkir_per_orang,
-            "total": tot,
-        })
-
-    total_subtotal = max(total_asli - total_diskon, 0)
-    grand_total = total_subtotal + total_ongkir_net
-
-    return {
-        "rows": rows,
-        "diskon_label": diskon_label,
-        "total_asli": total_asli,
-        "total_diskon": total_diskon,
-        "total_subtotal": total_subtotal,
-        "ongkir_bersih": ongkir_bersih,
-        "total_ongkir_net": total_ongkir_net,
-        "ongkir_per_orang": ongkir_per_orang,
-        "grand_total": grand_total,
-    }
-
-
-def calculate_settlement(bills_results, bills, people):
-    """Hitung siapa transfer ke siapa secara bersih (saling potong utang antar teman)."""
-    paid = {p: 0.0 for p in people}
-    owed = {p: 0.0 for p in people}
-
-    for bill, res in zip(bills, bills_results):
-        payer = bill.get("payer", "")
-        if payer in paid:
-            paid[payer] += res["grand_total"]
-        for r in res["rows"]:
-            owed[r["nama"]] += r["total"]
-
-    # net > 0 artinya orang ini harus MENERIMA uang; net < 0 artinya harus TRANSFER
-    net = {p: paid[p] - owed[p] for p in people}
-
-    debtors = [[p, -val] for p, val in net.items() if val < -1]
-    creditors = [[p, val] for p, val in net.items() if val > 1]
-
-    transfers = []
-    i, j = 0, 0
-    while i < len(debtors) and j < len(creditors):
-        d_name, d_amt = debtors[i]
-        c_name, c_amt = creditors[j]
-        pay_amt = min(d_amt, c_amt)
-        transfers.append((d_name, c_name, pay_amt))
-        debtors[i][1] -= pay_amt
-        creditors[j][1] -= pay_amt
-        if debtors[i][1] <= 1:
-            i += 1
-        if creditors[j][1] <= 1:
-            j += 1
-
-    return paid, owed, net, transfers
-
-
-def create_combined_png(session_title, bills, bills_results, people):
-    paid, owed, net, transfers = calculate_settlement(bills_results, bills, people)
-
+def create_combined_png(bills, bills_calc, people):
     width = 1400
     margin_x = 34
     table_w = width - (margin_x * 2)
+
+    col_widths = [150, 352, 160, 160, 160, 170, 180]
+    col_x = [margin_x]
+    for w in col_widths:
+        col_x.append(col_x[-1] + w)
 
     f_title = get_font(34, bold=True)
     f_sub = get_font(19, bold=False)
     f_head = get_font(19, bold=True)
     f_cell = get_font(19, bold=False)
     f_cell_b = get_font(19, bold=True)
-    f_box_t = get_font(22, bold=True)
+    f_box_t = get_font(20, bold=True)
     f_box_val = get_font(21, bold=True)
+    f_note = get_font(17, bold=False)
 
-    # Tinggi area dinamis
-    header_h = 140
-    bill_cols_h = 64
-    row_h = 58
-    summary_section_h = bill_cols_h + (len(people) * row_h) + row_h
-    transfer_box_h = max(120, 75 + len(transfers) * 38)
-    bill_list_h = 55 + len(bills) * 32
-    height = header_h + bill_list_h + 24 + summary_section_h + 30 + transfer_box_h + 40
+    agg = {
+        p: {
+            "pesanan": [],
+            "harga_asli": 0.0,
+            "diskon": 0.0,
+            "subtotal": 0.0,
+            "ongkir": 0.0,
+            "total": 0.0,
+            "talangin": 0.0,
+        }
+        for p in people
+    }
+
+    total_asli = 0.0
+    total_diskon = 0.0
+    total_subtotal = 0.0
+    total_ongkir_net = 0.0
+    grand_total = 0.0
+    total_ongkir_raw = 0.0
+    total_biaya_lain = 0.0
+    total_diskon_ongkir = 0.0
+
+    title_parts = []
+    sub_parts = []
+    for idx, (b, c) in enumerate(zip(bills, bills_calc)):
+        b_name = b["title"] or f"Bill {idx + 1}"
+        title_parts.append(b_name)
+        if b["subtitle"]:
+            sub_parts.append(b["subtitle"])
+
+        if b["payer"] in agg:
+            agg[b["payer"]]["talangin"] += c["grand_total"]
+
+        total_asli += c["total_asli"]
+        total_diskon += c["total_diskon"]
+        total_subtotal += c["total_subtotal"]
+        total_ongkir_net += c["total_ongkir_net"]
+        grand_total += c["grand_total"]
+        total_ongkir_raw += b["ongkir"]
+        total_biaya_lain += b["biaya_lain"]
+        total_diskon_ongkir += b["diskon_ongkir"]
+
+        for r in c["rows"]:
+            p = r["nama"]
+            agg[p]["harga_asli"] += r["harga_asli"]
+            agg[p]["diskon"] += r["diskon"]
+            agg[p]["subtotal"] += r["subtotal"]
+            agg[p]["ongkir"] += r["ongkir"]
+            agg[p]["total"] += r["total"]
+            for it_name in r["pesanan"]:
+                prefix = f"[{b_name}] " if len(bills) > 1 else ""
+                agg[p]["pesanan"].append(f"{prefix}{it_name}")
+
+    rows = []
+    for p in people:
+        rows.append({
+            "nama": p,
+            "pesanan": agg[p]["pesanan"],
+            "harga_asli": agg[p]["harga_asli"],
+            "diskon": agg[p]["diskon"],
+            "subtotal": agg[p]["subtotal"],
+            "ongkir": agg[p]["ongkir"],
+            "total": agg[p]["total"],
+        })
+
+    # Hitung transfer bersih antar teman
+    net = {p: agg[p]["talangin"] - agg[p]["total"] for p in people}
+    debtors = [[p, -v] for p, v in net.items() if v < -1]
+    creditors = [[p, v] for p, v in net.items() if v > 1]
+    transfers = []
+    i_d, i_c = 0, 0
+    while i_d < len(debtors) and i_c < len(creditors):
+        d_name, d_amt = debtors[i_d]
+        c_name, c_amt = creditors[i_c]
+        amt = min(d_amt, c_amt)
+        transfers.append((d_name, c_name, amt))
+        debtors[i_d][1] -= amt
+        creditors[i_c][1] -= amt
+        if debtors[i_d][1] <= 1:
+            i_d += 1
+        if creditors[i_c][1] <= 1:
+            i_c += 1
+
+    row_heights = []
+    wrapped_items = []
+    for r in rows:
+        lines = []
+        for item_name in r["pesanan"]:
+            lines.extend(textwrap.wrap(item_name, width=28) or [item_name])
+        if not lines:
+            lines = ["-"]
+        wrapped_items.append(lines)
+        h = max(84, 34 + len(lines) * 26)
+        row_heights.append(h)
+
+    header_block_h = 155
+    table_head_h = 74
+    total_row_h = 68
+    footer_gap = 28
+    footer_h = max(110, 74 + len(transfers) * 32)
+    bottom_pad = 34
+
+    total_table_h = table_head_h + sum(row_heights) + total_row_h
+    height = header_block_h + total_table_h + footer_gap + footer_h + bottom_pad
 
     img = Image.new("RGB", (width, height), "#FDF3F7")
     draw = ImageDraw.Draw(img)
 
-    # Judul
-    draw.text((margin_x, 36), (session_title or "RINGKASAN GABUNGAN SPLIT BILL").upper(), fill="#8B1248", font=f_title)
-    total_all = sum(r["grand_total"] for r in bills_results)
-    draw.text((margin_x, 86), f"Total {len(bills)} Bill  |  Grand Total: {fmt_rp(total_all)}", fill="#7D4A61", font=f_sub)
+    final_title = " + ".join(title_parts) if len(bills) > 1 else (bills[0]["title"] or "RINGKASAN SPLIT BILL")
+    final_sub = "  |  ".join(sub_parts) if sub_parts else datetime.now().strftime("%d %B %Y")
+    draw.text((margin_x, 38), final_title.upper(), fill="#8B1248", font=f_title)
+    draw.text((margin_x, 90), final_sub, fill="#7D4A61", font=f_sub)
 
-    # Daftar Bill singkat
-    y = header_h
-    draw.text((margin_x, y), "Daftar Bill:", fill="#8B1248", font=f_cell_b)
-    y += 30
-    for idx, (b, r) in enumerate(zip(bills, bills_results)):
-        info = f"{idx + 1}. {b['title'] or f'Bill {idx + 1}'} — {fmt_rp(r['grand_total'])} (ditalangin {b['payer'] or '-'})"
-        draw.text((margin_x + 12, y), info, fill="#3D2230", font=f_sub)
-        y += 32
-
-    y += 24
-
-    # Tabel Rekap per Orang
-    col_widths = [240, 360, 360, 372]
-    col_x = [margin_x]
-    for w in col_widths:
-        col_x.append(col_x[-1] + w)
-
-    table_top = y
-    draw.rectangle([margin_x, y, margin_x + table_w, y + bill_cols_h], fill="#A3165B")
-    headers = ["Nama", "Total Pesanan", "Sudah Talangin", "Status Akhir"]
+    y = header_block_h
+    draw.rectangle([margin_x, y, margin_x + table_w, y + table_head_h], fill="#A3165B")
+    headers = [
+        "Nama",
+        "Pesanan",
+        "Harga Asli",
+        "Diskon",
+        "Subtotal",
+        "Ongkir & Lain",
+        "Total Bayar",
+    ]
     for i, h_text in enumerate(headers):
         cx = col_x[i] + col_widths[i] // 2
-        cy = y + bill_cols_h // 2
+        cy = y + table_head_h // 2
         draw.text((cx, cy), h_text, fill="#FFFFFF", font=f_head, anchor="mm")
         if i > 0:
-            draw.line([col_x[i], y, col_x[i], y + bill_cols_h], fill="#C94A82", width=1)
+            draw.line([col_x[i], y, col_x[i], y + table_head_h], fill="#C94A82", width=1)
 
-    y += bill_cols_h
-    for idx, p in enumerate(people):
+    y += table_head_h
+
+    for idx, r in enumerate(rows):
+        rh = row_heights[idx]
         bg = "#FFFFFF" if idx % 2 == 0 else "#FFF7FA"
-        draw.rectangle([margin_x, y, margin_x + table_w, y + row_h], fill=bg)
-        draw.line([margin_x, y + row_h, margin_x + table_w, y + row_h], fill="#F1C7D9", width=1)
+        draw.rectangle([margin_x, y, margin_x + table_w, y + rh], fill=bg)
+
+        draw.line([margin_x, y + rh, margin_x + table_w, y + rh], fill="#F1C7D9", width=1)
         for i in range(1, len(col_widths)):
-            draw.line([col_x[i], y, col_x[i], y + row_h], fill="#F1C7D9", width=1)
+            draw.line([col_x[i], y, col_x[i], y + rh], fill="#F1C7D9", width=1)
 
-        mid_y = y + row_h // 2
-        draw.text((col_x[0] + col_widths[0] // 2, mid_y), p, fill="#5D223E", font=f_cell_b, anchor="mm")
-        draw.text((col_x[1] + col_widths[1] - 24, mid_y), fmt_rp(owed[p]), fill="#3D2230", font=f_cell, anchor="rm")
-        draw.text((col_x[2] + col_widths[2] - 24, mid_y), fmt_rp(paid[p]), fill="#3D2230", font=f_cell, anchor="rm")
+        mid_y = y + rh // 2
+        draw.text((col_x[0] + col_widths[0] // 2, mid_y), r["nama"], fill="#5D223E", font=f_cell, anchor="mm")
 
-        n_val = net[p]
-        if n_val > 1:
-            st_text = f"Terima {fmt_rp(n_val)}"
-            st_col = "#1B7A43"
-        elif n_val < -1:
-            st_text = f"Transfer {fmt_rp(-n_val)}"
-            st_col = "#B01E56"
-        else:
-            st_text = "Lunas (Rp0)"
-            st_col = "#5D223E"
-        draw.text((col_x[3] + col_widths[3] - 24, mid_y), st_text, fill=st_col, font=f_cell_b, anchor="rm")
-        y += row_h
+        lines = wrapped_items[idx]
+        text_block_h = len(lines) * 26
+        start_ty = y + (rh - text_block_h) // 2
+        for l_i, line in enumerate(lines):
+            draw.text((col_x[1] + 20, start_ty + l_i * 26), line, fill="#3D2230", font=f_cell)
 
-    # Baris Total
-    draw.rectangle([margin_x, y, margin_x + table_w, y + row_h], fill="#FCE2EC")
-    mid_ty = y + row_h // 2
+        pad_r = 22
+        draw.text((col_x[2] + col_widths[2] - pad_r, mid_y), fmt_rp(r["harga_asli"]), fill="#3D2230", font=f_cell, anchor="rm")
+        draw.text((col_x[3] + col_widths[3] - pad_r, mid_y), fmt_rp(r["diskon"], neg=True), fill="#3D2230", font=f_cell, anchor="rm")
+        draw.text((col_x[4] + col_widths[4] - pad_r, mid_y), fmt_rp(r["subtotal"]), fill="#3D2230", font=f_cell, anchor="rm")
+        draw.text((col_x[5] + col_widths[5] - pad_r, mid_y), fmt_rp(r["ongkir"]), fill="#3D2230", font=f_cell, anchor="rm")
+        draw.text((col_x[6] + col_widths[6] - pad_r, mid_y), fmt_rp(r["total"]), fill="#8B1248", font=f_cell_b, anchor="rm")
+
+        y += rh
+
+    draw.rectangle([margin_x, y, margin_x + table_w, y + total_row_h], fill="#FCE2EC")
+    mid_ty = y + total_row_h // 2
     draw.text((col_x[0] + col_widths[0] // 2, mid_ty), "Total", fill="#5D223E", font=f_cell_b, anchor="mm")
-    draw.text((col_x[1] + col_widths[1] - 24, mid_ty), fmt_rp(sum(owed.values())), fill="#5D223E", font=f_cell_b, anchor="rm")
-    draw.text((col_x[2] + col_widths[2] - 24, mid_ty), fmt_rp(sum(paid.values())), fill="#5D223E", font=f_cell_b, anchor="rm")
-    draw.text((col_x[3] + col_widths[3] - 24, mid_ty), "-", fill="#5D223E", font=f_cell_b, anchor="rm")
-    draw.rectangle([margin_x, table_top, margin_x + table_w, y + row_h], outline="#D97AA4", width=2)
 
-    # Kotak Rincian Transfer Bersih
-    fy = y + row_h + 30
-    draw.rectangle([margin_x, fy, margin_x + table_w, fy + transfer_box_h], fill="#FDF3F7", outline="#E8B2C8", width=2)
-    draw.text((margin_x + 26, fy + 22), "RINGKASAN TRANSFER (OTOMATIS POTONG UTANG)", fill="#8B1248", font=f_box_t)
+    pad_r = 22
+    draw.text((col_x[2] + col_widths[2] - pad_r, mid_ty), fmt_rp(total_asli), fill="#5D223E", font=f_cell_b, anchor="rm")
+    draw.text((col_x[3] + col_widths[3] - pad_r, mid_ty), fmt_rp(total_diskon, neg=True), fill="#5D223E", font=f_cell_b, anchor="rm")
+    draw.text((col_x[4] + col_widths[4] - pad_r, mid_ty), fmt_rp(total_subtotal), fill="#5D223E", font=f_cell_b, anchor="rm")
+    draw.text((col_x[5] + col_widths[5] - pad_r, mid_ty), fmt_rp(total_ongkir_net), fill="#5D223E", font=f_cell_b, anchor="rm")
+    draw.text((col_x[6] + col_widths[6] - pad_r, mid_ty), fmt_rp(grand_total), fill="#8B1248", font=f_cell_b, anchor="rm")
 
-    ty = fy + 64
+    draw.rectangle(
+        [margin_x, header_block_h, margin_x + table_w, y + total_row_h],
+        outline="#D97AA4",
+        width=2,
+    )
+    for i in range(1, len(col_widths)):
+        draw.line([col_x[i], y, col_x[i], y + total_row_h], fill="#F1C7D9", width=1)
+
+    fy = y + total_row_h + footer_gap
+    draw.rectangle([margin_x, fy, margin_x + table_w, fy + footer_h], fill="#FDF3F7", outline="#E8B2C8", width=2)
+
+    draw.text((margin_x + 26, fy + 24), "RINCIAN TRANSFER", fill="#8B1248", font=f_box_t)
+
+    ty = fy + 60
     if not transfers:
-        draw.text((margin_x + 26, ty), "Semua sudah lunas, tidak ada yang perlu transfer!", fill="#5D223E", font=f_box_val)
+        draw.text((margin_x + 26, ty), "Belum ada rincian", fill="#8B1248", font=f_box_val)
     else:
         for d_name, c_name, amt in transfers:
-            draw.text((margin_x + 26, ty), f"•  {d_name}  →  {c_name}  :  {fmt_rp(amt)}", fill="#8B1248", font=f_box_val)
-            ty += 38
+            draw.text((margin_x + 26, ty), f"{d_name} → {c_name}: {fmt_rp(amt)}", fill="#8B1248", font=f_box_val)
+            ty += 32
+
+    ongkir_per_orang = total_ongkir_net / len(people) if len(people) > 0 else 0
+    net_text = f"Biaya Netto = ({fmt_rp(total_ongkir_raw)} - {fmt_rp(total_diskon_ongkir)}) + {fmt_rp(total_biaya_lain)} = {fmt_rp(total_ongkir_net)}"
+    per_org_text = f"(dibagi rata {fmt_rp(ongkir_per_orang)} / orang)"
+    draw.text((margin_x + table_w - 26, fy + 56), net_text, fill="#5D223E", font=f_note, anchor="rm")
+    draw.text((margin_x + table_w - 26, fy + 80), per_org_text, fill="#5D223E", font=f_note, anchor="rm")
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -358,13 +375,13 @@ def create_combined_png(session_title, bills, bills_results, people):
 
 
 # --- START APP ---
-st.title("🎀 Kalkulator Split Bill Multi-Bill 🎀")
+st.title("🎀 Kalkulator Split Bill 🎀")
 
 if "bills" not in st.session_state:
-    st.session_state["bills"] = [make_empty_bill(1)]
+    st.session_state["bills"] = [make_empty_bill()]
 
-# 1. Input Orang sekali di awal
-st.subheader("1. Siapa Aja yang Ikut Nongkrong?")
+# Input Orang
+st.subheader("Siapa Aja?")
 people_input = st.text_input(
     "Nama (pisahkan dengan koma)",
     value="",
@@ -372,78 +389,95 @@ people_input = st.text_input(
 )
 people = [p.strip() for p in people_input.split(",") if p.strip()]
 
-session_title = st.text_input(
-    "Judul Sesi Nongkrong (untuk PNG gabungan)",
-    value="",
-    placeholder="Contoh: NONGKRONG SABTU, 23 DES 2026",
-)
-
-# 2. Tambah / Kelola Banyak Bill
-st.subheader("2. Daftar Bill")
-col_btn1, col_btn2 = st.columns([1, 1])
-if col_btn1.button("➕ Tambah Bill Baru"):
-    new_idx = len(st.session_state["bills"]) + 1
-    st.session_state["bills"].append(make_empty_bill(new_idx, people[0] if people else ""))
+col_b1, col_b2 = st.columns([1, 1])
+if col_b1.button("Tambah Bill"):
+    st.session_state["bills"].append(make_empty_bill())
     st.rerun()
 
 if len(st.session_state["bills"]) > 1:
-    if col_btn2.button("🗑️ Hapus Bill Terakhir"):
+    if col_b2.button("Hapus Bill Terakhir"):
         st.session_state["bills"].pop()
         st.rerun()
 
 bills = st.session_state["bills"]
-tab_labels = [b["title"] or f"Bill {i + 1}" for i, b in enumerate(bills)]
-tabs = st.tabs(tab_labels)
+tabs = st.tabs([b["title"] or f"Bill {i + 1}" for i, b in enumerate(bills)])
 
-bills_results = []
+bills_calc = []
 
-for b_idx, (tab, bill) in enumerate(zip(tabs, bills)):
+for b_idx, (tab, data) in enumerate(zip(tabs, bills)):
     with tab:
-        # Info Bill & Payer
-        ci1, ci2 = st.columns([2, 1])
-        bill["title"] = ci1.text_input("Nama Bill / Tempat", value=bill["title"], key=f"b_{b_idx}_title", placeholder="Contoh: Kopi Kenangan")
-        if people:
-            default_p_idx = people.index(bill["payer"]) if bill["payer"] in people else 0
-            bill["payer"] = ci2.selectbox("Ditalangin oleh?", people, index=default_p_idx, key=f"b_{b_idx}_payer")
+        default_payer_idx = people.index(data["payer"]) if data["payer"] in people else 0
+        data["payer"] = st.selectbox(
+            "Siapa yang talangin?",
+            people,
+            index=default_payer_idx,
+            key=f"b_{b_idx}_payer",
+        ) if people else ""
+
+        # Scan Struk dengan OCR (Tanpa AI / Tanpa API Key)
+        st.subheader("Scan Struk")
+        input_mode = st.radio(
+            "Pilih metode (bisa manual, skip bagian ini):",
+            ["Upload Foto", "Kamera"],
+            horizontal=True,
+            key=f"b_{b_idx}_mode",
+        )
+
+        image = None
+        if input_mode == "Upload Foto":
+            uploaded_file = st.file_uploader(
+                "Upload struk (JPG/PNG)",
+                type=["jpg", "jpeg", "png"],
+                key=f"b_{b_idx}_upload",
+            )
+            if uploaded_file:
+                image = Image.open(uploaded_file)
         else:
-            bill["payer"] = ""
+            camera_file = st.camera_input("Foto struk", key=f"b_{b_idx}_cam")
+            if camera_file:
+                image = Image.open(camera_file)
 
-        bill["subtitle"] = st.text_input("Catatan / Tanggal (opsional)", value=bill["subtitle"], key=f"b_{b_idx}_sub")
+        if image:
+            st.image(image, use_container_width=True)
+            if st.button("Baca Struk", key=f"b_{b_idx}_scan"):
+                with st.spinner("Sedang membaca teks struk..."):
+                    try:
+                        parsed = baca_struk_ocr(image, people)
+                        data["items"] = parsed["items"]
+                        data["ongkir"] = parsed["ongkir"]
+                        data["biaya_lain"] = parsed["biaya_lain"]
+                        data["diskon_makanan"] = parsed["diskon_makanan"]
+                        data["diskon_ongkir"] = parsed["diskon_ongkir"]
+                        data["raw_ocr_text"] = parsed["raw_ocr_text"]
+                        if parsed["items"]:
+                            st.success(f"Berhasil membaca {len(parsed['items'])} item! Cek dan sesuaikan di bawah ya.")
+                        else:
+                            st.warning("Belum ada item harga yang terdeteksi otomatis. Cek teks mentah di bawah atau tambah item manual.")
+                    except Exception as e:
+                        st.error(f"Gagal membaca struk: {e}")
 
-        # Scan Struk OCR per Bill
-        with st.expander(f"📷 Scan Struk OCR — {bill['title'] or f'Bill {b_idx + 1}'}"):
-            input_mode = st.radio("Metode:", ["Upload Foto", "Kamera"], horizontal=True, key=f"b_{b_idx}_mode")
-            image = None
-            if input_mode == "Upload Foto":
-                up = st.file_uploader("Upload struk (JPG/PNG)", type=["jpg", "jpeg", "png"], key=f"b_{b_idx}_up")
-                if up:
-                    image = Image.open(up)
-            else:
-                cam = st.camera_input("Foto struk", key=f"b_{b_idx}_cam")
-                if cam:
-                    image = Image.open(cam)
+        if data.get("raw_ocr_text"):
+            with st.expander("Lihat Teks Mentah Hasil Scan"):
+                st.text(data["raw_ocr_text"])
 
-            if image:
-                st.image(image, use_container_width=True)
-                if st.button("Baca Struk", key=f"b_{b_idx}_scan"):
-                    with st.spinner("Membaca teks struk..."):
-                        try:
-                            parsed = baca_struk_ocr(image, people)
-                            bill["items"] = parsed["items"]
-                            bill["ongkir"] = parsed["ongkir"]
-                            bill["biaya_lain"] = parsed["biaya_lain"]
-                            bill["diskon_makanan"] = parsed["diskon_makanan"]
-                            bill["diskon_ongkir"] = parsed["diskon_ongkir"]
-                            bill["raw_ocr_text"] = parsed["raw_ocr_text"]
-                            st.success(f"Berhasil membaca {len(parsed['items'])} item!")
-                        except Exception as e:
-                            st.error(f"Gagal membaca struk: {e}")
+        with st.expander("Edit Judul & Info Transaksi"):
+            data["title"] = st.text_input(
+                "Judul",
+                value=data.get("title", ""),
+                placeholder="Contoh: SPLIT BILL NASI GALUNG AHAN",
+                key=f"b_{b_idx}_title",
+            )
+            data["subtitle"] = st.text_input(
+                "Subjudul",
+                value=data.get("subtitle", ""),
+                placeholder="Contoh: RABU, 1 JAN 2027",
+                key=f"b_{b_idx}_sub",
+            )
 
-            if bill["raw_ocr_text"]:
-                st.text_area("Teks Mentah OCR", value=bill["raw_ocr_text"], height=120, key=f"b_{b_idx}_raw")
+        # Pilih Menu Punya Siapa
+        st.subheader("Pilih Menu Ini Punya Siapa")
 
-        # Tambah Item Manual
-        with st.expander("➕ Tambah Item Manual"):
+        with st.expander("Tambah Item Manual"):
             c1, c2, c3 = st.columns([3, 1, 2])
             new_name = c1.text_input("Nama item", key=f"b_{b_idx}_new_name")
             new_qty = c2.number_input("Qty", min_value=1, value=1, key=f"b_{b_idx}_new_qty")
@@ -454,9 +488,9 @@ for b_idx, (tab, bill) in enumerate(zip(tabs, bills)):
                 default=people[:1] if people else [],
                 key=f"b_{b_idx}_new_owners",
             )
-            if st.button("Tambah Item", key=f"b_{b_idx}_add"):
+            if st.button("Tambah Item", key=f"b_{b_idx}_add_item"):
                 if new_name and new_price > 0 and new_owners:
-                    bill["items"].append({
+                    data["items"].append({
                         "name": new_name,
                         "qty": int(new_qty),
                         "price": float(new_price),
@@ -464,69 +498,176 @@ for b_idx, (tab, bill) in enumerate(zip(tabs, bills)):
                     })
                     st.rerun()
 
-        # Edit item langsung
-        if not bill["items"]:
-            st.info("Belum ada item di bill ini.")
+        if not data["items"]:
+            st.info("Belum ada item. Upload struk atau tambah item manual di atas.")
 
-        items_to_del = []
-        for i, item in enumerate(bill["items"]):
+        items_to_delete = []
+        user_items = {p: [] for p in people}
+        user_harga_asli = {p: 0.0 for p in people}
+
+        for i, item in enumerate(data["items"]):
             col1, col2, col3, col4 = st.columns([3.5, 2, 2.7, 0.8])
-            item["name"] = col1.text_input(
-                "Nama menu", value=item["name"], key=f"b_{b_idx}_name_{i}", label_visibility="collapsed"
-            )
-            item["price"] = float(col2.number_input(
-                "Harga", min_value=0, value=int(item["price"]), step=1000, key=f"b_{b_idx}_price_{i}", label_visibility="collapsed"
-            ))
-            default_own = [o for o in item.get("owners", []) if o in people]
-            item["owners"] = col3.multiselect(
-                "Punya siapa?", people, default=default_own, key=f"b_{b_idx}_own_{i}", label_visibility="collapsed"
-            )
-            if col4.button("🗑️", key=f"b_{b_idx}_del_{i}"):
-                items_to_del.append(i)
 
-        if items_to_del:
-            for idx in sorted(items_to_del, reverse=True):
-                bill["items"].pop(idx)
+            edited_name = col1.text_input(
+                "Nama menu",
+                value=item["name"],
+                key=f"b_{b_idx}_name_{i}",
+                label_visibility="collapsed",
+            )
+            item["name"] = edited_name
+
+            edited_price = col2.number_input(
+                "Harga",
+                min_value=0,
+                value=int(item["price"]),
+                step=1000,
+                key=f"b_{b_idx}_price_{i}",
+                label_visibility="collapsed",
+            )
+            item["price"] = float(edited_price)
+
+            default_own = [o for o in item.get("owners", []) if o in people]
+            selected = col3.multiselect(
+                "Punya siapa?",
+                people,
+                default=default_own,
+                key=f"b_{b_idx}_owner_{i}",
+                label_visibility="collapsed",
+            )
+            item["owners"] = selected
+
+            if col4.button("🗑️", key=f"b_{b_idx}_del_{i}"):
+                items_to_delete.append(i)
+
+            if selected:
+                share = item["price"] / len(selected)
+                label_item = item["name"] if len(selected) == 1 else f"{item['name']} (1/{len(selected)})"
+                for p in selected:
+                    user_harga_asli[p] += share
+                    user_items[p].append(label_item)
+
+        if items_to_delete:
+            for idx in sorted(items_to_delete, reverse=True):
+                data["items"].pop(idx)
             st.rerun()
 
-        # Diskon & Ongkir per Bill
-        st.markdown("**Diskon Makanan & Ongkir**")
-        bill["tipe_diskon"] = st.radio(
+        total_asli = sum(user_harga_asli.values())
+
+        # Pengaturan Diskon Makanan & Ongkir
+        st.subheader("Diskon, Ongkir & Biaya Lain")
+
+        st.markdown("**Diskon Makanan (hanya memotong harga makanan)**")
+        data["tipe_diskon"] = st.radio(
             "Jenis diskon makanan:",
             ["Persen dengan Maksimal (%)", "Nominal Tetap (Rp)"],
             horizontal=True,
-            key=f"b_{b_idx}_tdisk",
+            key=f"b_{b_idx}_tipe_diskon",
         )
-        if bill["tipe_diskon"] == "Nominal Tetap (Rp)":
-            bill["diskon_makanan"] = st.number_input(
-                "Total Diskon Makanan (Rp)", min_value=0, value=int(bill["diskon_makanan"]), step=1000, key=f"b_{b_idx}_dm"
+        if data["tipe_diskon"] == "Nominal Tetap (Rp)":
+            total_diskon = st.number_input(
+                "Total Diskon Makanan (Rp)",
+                min_value=0,
+                value=int(data.get("diskon_makanan", 0)),
+                step=1000,
+                key=f"b_{b_idx}_dm",
             )
+            data["diskon_makanan"] = total_diskon
         else:
             cd1, cd2 = st.columns(2)
-            bill["persen_diskon"] = cd1.number_input("Persentase (%)", min_value=0, max_value=100, value=int(bill["persen_diskon"]), key=f"b_{b_idx}_pd")
-            bill["maks_diskon"] = cd2.number_input("Maksimal (Rp, 0 = tanpa batas)", min_value=0, value=int(bill["maks_diskon"]), step=1000, key=f"b_{b_idx}_md")
+            persen_diskon = cd1.number_input(
+                "Persentase Diskon (%)",
+                min_value=0,
+                max_value=100,
+                value=int(data.get("persen_diskon", 0)),
+                key=f"b_{b_idx}_pd",
+            )
+            maks_diskon = cd2.number_input(
+                "Maksimal Potongan (Rp, 0 = tanpa batas)",
+                min_value=0,
+                value=int(data.get("maks_diskon", 0)),
+                step=1000,
+                key=f"b_{b_idx}_md",
+            )
+            data["persen_diskon"] = persen_diskon
+            data["maks_diskon"] = maks_diskon
+            hitung_persen = total_asli * (persen_diskon / 100)
+            total_diskon = min(hitung_persen, maks_diskon) if maks_diskon > 0 else hitung_persen
+            st.caption(f"Diskon makanan terpakai: **{fmt_rp(total_diskon)}**")
 
+        st.markdown("**Ongkir, Diskon Ongkir & Pajak/Biaya Lain**")
         co1, co2, co3 = st.columns(3)
-        bill["ongkir"] = co1.number_input("Ongkir Asli (Rp)", min_value=0, value=int(bill["ongkir"]), step=1000, key=f"b_{b_idx}_ong")
-        bill["diskon_ongkir"] = co2.number_input("Diskon Ongkir (Rp)", min_value=0, value=int(bill["diskon_ongkir"]), step=1000, key=f"b_{b_idx}_dong")
-        bill["biaya_lain"] = co3.number_input("Pajak / Biaya Lain (Rp)", min_value=0, value=int(bill["biaya_lain"]), step=1000, key=f"b_{b_idx}_bl")
+        data["ongkir"] = co1.number_input(
+            "Ongkir Asli (Rp)",
+            min_value=0,
+            value=int(data.get("ongkir", 0)),
+            step=1000,
+            key=f"b_{b_idx}_ongkir",
+        )
+        data["diskon_ongkir"] = co2.number_input(
+            "Diskon Ongkir (Rp)",
+            min_value=0,
+            value=int(data.get("diskon_ongkir", 0)),
+            step=1000,
+            key=f"b_{b_idx}_dongkir",
+        )
+        data["biaya_lain"] = co3.number_input(
+            "Pajak / Biaya Lain (Rp)",
+            min_value=0,
+            value=int(data.get("biaya_lain", 0)),
+            step=1000,
+            key=f"b_{b_idx}_biaya_lain",
+        )
 
-        res = calculate_bill(bill, people)
-        bills_results.append(res)
-        st.caption(f"Grand Total **{bill['title'] or f'Bill {b_idx + 1}'}**: **{fmt_rp(res['grand_total'])}**")
+        ongkir_bersih = max(data["ongkir"] - data["diskon_ongkir"], 0)
+        total_ongkir_net = ongkir_bersih + data["biaya_lain"]
+        ongkir_per_orang = total_ongkir_net / len(people) if len(people) > 0 else 0
 
-# 3. Output Gabungan Semua Bill (PNG)
+        st.caption(
+            f"Ongkir Bersih = {fmt_rp(data['ongkir'])} - {fmt_rp(data['diskon_ongkir'])} = **{fmt_rp(ongkir_bersih)}** | "
+            f"Total Ongkir & Pajak = {fmt_rp(ongkir_bersih)} + {fmt_rp(data['biaya_lain'])} = **{fmt_rp(total_ongkir_net)}** "
+            f"(dibagi rata **{fmt_rp(ongkir_per_orang)} / orang**)"
+        )
+
+        rows = []
+        for p in people:
+            h_asli = user_harga_asli[p]
+            d_porsi = (h_asli / total_asli) * total_diskon if total_asli > 0 else 0
+            sub = max(h_asli - d_porsi, 0)
+            tot = sub + ongkir_per_orang
+            rows.append({
+                "nama": p,
+                "pesanan": user_items[p],
+                "harga_asli": h_asli,
+                "diskon": d_porsi,
+                "subtotal": sub,
+                "ongkir": ongkir_per_orang,
+                "total": tot,
+            })
+
+        total_subtotal = max(total_asli - total_diskon, 0)
+        grand_total = total_subtotal + total_ongkir_net
+
+        bills_calc.append({
+            "rows": rows,
+            "total_asli": total_asli,
+            "total_diskon": total_diskon,
+            "total_subtotal": total_subtotal,
+            "total_ongkir_net": total_ongkir_net,
+            "grand_total": grand_total,
+        })
+
+# Generate & Download PNG Gabungan Semua Bill
 st.divider()
-st.subheader("3. Hasil Gabungan Semua Bill (PNG)")
+st.subheader("Hasil")
 
 if not people:
-    st.info("Isi nama peserta di bagian 1 dulu untuk melihat preview PNG gabungan.")
+    st.info("Isi nama peserta dulu untuk melihat preview tabel PNG.")
 else:
-    png_buffer = create_combined_png(session_title, bills, bills_results, people)
-    st.image(png_buffer, caption="Preview Ringkasan Gabungan Split Bill", use_container_width=True)
+    png_buffer = create_combined_png(bills, bills_calc, people)
+    st.image(png_buffer, caption="Preview Ringkasan Split Bill", use_container_width=True)
     st.download_button(
-        label="⬇️ Download Ringkasan Gabungan (PNG)",
+        label="Download Ringkasan (PNG)",
         data=png_buffer,
-        file_name="ringkasan-split-bill-gabungan.png",
+        file_name="ringkasan-split-bill.png",
         mime="image/png",
     )
