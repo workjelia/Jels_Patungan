@@ -8,7 +8,7 @@ import pytesseract
 
 st.set_page_config(page_title="Split Bill", page_icon="🎀", layout="centered")
 
-# Custom CSS serba pink
+# Custom CSS serba pink + watermark web
 st.markdown(
     """
     <style>
@@ -47,10 +47,23 @@ st.markdown(
         border: 1px solid #F3C4D7;
         border-radius: 10px;
     }
+    .watermark-web {
+        position: fixed;
+        bottom: 14px;
+        left: 20px;
+        color: #E07AA8;
+        font-size: 14px;
+        font-weight: 500;
+        opacity: 0.9;
+        z-index: 9999;
+        pointer-events: none;
+    }
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+st.markdown('<div class="watermark-web">@jels_cantiq</div>', unsafe_allow_html=True)
 
 
 def fmt_rp(val, neg=False):
@@ -372,10 +385,10 @@ def create_combined_png(bills, bills_calc, people):
             draw.text((margin_x + 26, ty), f"{d_name} → {c_name}: {fmt_rp(amt)}", fill="#8B1248", font=f_box_val)
             ty += 34
 
-    # Watermark pink di pojok kiri bawah
+    # Watermark pink di pojok kiri bawah PNG
     draw.text(
         (margin_x, total_height - 26),
-        "by @nama_kamu",
+        "",
         fill="#E07AA8",
         font=f_wm,
         anchor="lm",
