@@ -169,6 +169,7 @@ def create_combined_png(bills, bills_calc, people):
     f_cell_b = get_font(19, bold=True)
     f_box_t = get_font(20, bold=True)
     f_box_val = get_font(22, bold=True)
+    f_wm = get_font(16, bold=False)
 
     table_head_h = 66
     total_row_h = 62
@@ -233,16 +234,15 @@ def create_combined_png(bills, bills_calc, people):
         if creditors[i_c][1] <= 1:
             i_c += 1
 
-    # Tinggi bagian merge (hanya jika ada >1 bill) + kotak rincian transfer
+    # Tinggi bagian merge (hanya jika ada >1 bill) + kotak rincian transfer + ruang watermark
     merge_row_h = 58
     show_merge = len(bills) > 1
-    merge_block_h = 0
     if show_merge:
         merge_block_h = 62 + table_head_h + (len(people) * merge_row_h) + total_row_h + 30
         total_height += merge_block_h
 
     footer_h = max(106, 70 + len(transfers) * 34)
-    total_height += footer_h + 38
+    total_height += footer_h + 54
 
     # Mulai menggambar
     img = Image.new("RGB", (width, total_height), "#FDF3F7")
@@ -252,7 +252,6 @@ def create_combined_png(bills, bills_calc, people):
 
     # Gambar 1 Bill = 1 Tabel
     for idx, (layout, c) in enumerate(zip(bill_layouts, bills_calc)):
-        # Judul bill
         draw.text((margin_x, y), layout["title"].upper(), fill="#8B1248", font=f_title)
         sub_parts = []
         if layout["subtitle"]:
@@ -372,6 +371,15 @@ def create_combined_png(bills, bills_calc, people):
         for d_name, c_name, amt in transfers:
             draw.text((margin_x + 26, ty), f"{d_name} → {c_name}: {fmt_rp(amt)}", fill="#8B1248", font=f_box_val)
             ty += 34
+
+    # Watermark pink di pojok kiri bawah
+    draw.text(
+        (margin_x, total_height - 26),
+        "by @nama_kamu",
+        fill="#E07AA8",
+        font=f_wm,
+        anchor="lm",
+    )
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
